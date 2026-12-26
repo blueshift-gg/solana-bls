@@ -2,7 +2,7 @@
 //! `h_eff P = [x^2 - x - 1]P + [x - 1]psi(P) + psi^2(2P)`, x = -0xd201000000010000,
 //! on BE Zcash uncompressed bytes with every group addition through [`G2Add`].
 
-use crate::{decode_g2_scaled, encode_g2_scaled, Fp, Fp2, G2Add, INFINITY};
+use crate::{decode_g2_scaled, encode_g2_scaled, Fp, G2Add, INFINITY};
 
 /// |x| for BLS12-381 (x itself is negative).
 const ABS_X: u64 = 0xd201_0000_0001_0000;
@@ -16,11 +16,8 @@ const P_BE: [u8; 48] = [
 
 /// psi x coefficient: 1 / (1+u)^((p-1)/3) = PSI_X * u.
 const PSI_X: Fp = Fp::from_hex("1a0111ea397fe699ec02408663d4de85aa0d857d89759ad4897d29650fb85f9b409427eb4f49fffd8bfd00000000aaad");
-/// psi y coefficient: 1 / (1+u)^((p-1)/2).
-const PSI_Y: Fp2 = Fp2 {
-    c0: Fp::from_hex("135203e60180a68ee2e9c448d77a2cd91c3dedd930b1cf60ef396489f61eb45e304466cf3e67fa0af1ee7b04121bdea2"),
-    c1: Fp::from_hex("6af0e0437ff400b6831e36d6bd17ffe48395dabc2d3435e77f76e17009241c5ee67992f72ec05f4c81084fbede3cc09"),
-};
+/// psi y coefficient: 1 / (1+u)^((p-1)/2) = PSI_Y (1 - u).
+const PSI_Y: Fp = Fp::from_hex("135203e60180a68ee2e9c448d77a2cd91c3dedd930b1cf60ef396489f61eb45e304466cf3e67fa0af1ee7b04121bdea2");
 /// psi^2 x coefficient: 1 / 2^((p-1)/3) (real).
 const PSI2_X: Fp = Fp::from_hex("1a0111ea397fe699ec02408663d4de85aa0d857d89759ad4897d29650fb85f9b409427eb4f49fffd8bfd00000000aaac");
 
@@ -54,7 +51,8 @@ pub fn neg(p: &[u8; 192]) -> [u8; 192] {
     o
 }
 
-/// psi(x, y) = (conj(x) * PSI_X u, conj(y) * PSI_Y). `None` if malformed.
+/// psi(x, y) = (conj(x) * PSI_X u, conj(y) * PSI_Y (1 - u)). `None` if
+/// malformed.
 ///
 /// psi and psi^2 are linear in the coordinates, so they run on the
 /// R^-1-scaled values of [`decode_g2_scaled`] and need no conversions.
@@ -63,7 +61,7 @@ pub fn psi(p: &[u8; 192]) -> Option<[u8; 192]> {
         None => Some(INFINITY),
         Some((x, y)) => {
             let x = x.conjugate().mul_fp_u(&PSI_X);
-            let y = y.conjugate().mul(&PSI_Y);
+            let y = y.conjugate().mul_1mu().mul_fp(&PSI_Y);
             Some(encode_g2_scaled(&x, &y))
         }
     }
@@ -105,4 +103,24 @@ pub fn clear_cofactor<A: G2Add>(p: &[u8; 192]) -> Option<[u8; 192]> {
     let r = A::add(&r, &mul_by_x::<A>(&s)?)?;
     let r = A::add(&r, &neg(&s))?;
     A::add(&r, &neg(p))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Fp2;
+
+    #[test]
+    fn psi_y_coefficient() {
+        // 1 / (1+u)^((p-1)/2), RFC 9380 Appendix G.3.
+        let full = Fp2 {
+            c0: Fp::from_hex("135203e60180a68ee2e9c448d77a2cd91c3dedd930b1cf60ef396489f61eb45e304466cf3e67fa0af1ee7b04121bdea2"),
+            c1: Fp::from_hex("6af0e0437ff400b6831e36d6bd17ffe48395dabc2d3435e77f76e17009241c5ee67992f72ec05f4c81084fbede3cc09"),
+        };
+        let y = Fp2 {
+            c0: Fp::from_u64(12345),
+            c1: Fp::from_hex("1234567890abcdef1234567890abcdef"),
+        };
+        assert_eq!(y.mul_1mu().mul_fp(&PSI_Y), y.mul(&full));
+    }
 }

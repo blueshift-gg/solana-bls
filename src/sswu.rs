@@ -24,13 +24,11 @@ pub const B: Fp2 = Fp2 {
     c1: C1012,
 };
 
-/// Z * a with Z = -(2+u): (b - 2a) + (-a - 2b)u. Additions only.
+/// Z * a with Z = -(2+u): (b - 2a) + (-a - 2b)u. No multiplications.
 pub fn mul_by_z(a: &Fp2) -> Fp2 {
-    let a2 = a.c0.add(&a.c0);
-    let b2 = a.c1.add(&a.c1);
     Fp2 {
-        c0: a.c1.sub(&a2),
-        c1: a.c0.add(&b2).neg(),
+        c0: Fp::lincomb([(&a.c1, 1), (&a.c0, -2)]),
+        c1: Fp::lincomb([(&a.c0, -1), (&a.c1, -2)]),
     }
 }
 
@@ -53,11 +51,11 @@ pub fn x1(tv1: &Fp2) -> Fp2 {
         }
     } else {
         // (253/60)(-1 + u)(s0 + s1 u) = (253/60)((-s0 - s1) + (s0 - s1)u)
-        let s0 = tv1.c0.add(&Fp::ONE);
-        let s1 = tv1.c1;
+        // with s0 = tv1.c0 + 1, s1 = tv1.c1.
+        let (t0, t1, one) = (&tv1.c0, &tv1.c1, &Fp::ONE);
         Fp2 {
-            c0: s0.add(&s1).neg().mul(&C253_60),
-            c1: s0.sub(&s1).mul(&C253_60),
+            c0: Fp::lincomb([(t0, -1), (t1, -1), (one, -1)]).mul(&C253_60),
+            c1: Fp::lincomb([(t0, 1), (t1, -1), (one, 1)]).mul(&C253_60),
         }
     }
 }
