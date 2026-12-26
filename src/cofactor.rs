@@ -15,42 +15,14 @@ const P_BE: [u8; 48] = [
 ];
 
 /// psi x coefficient: 1 / (1+u)^((p-1)/3) = PSI_X * u.
-const PSI_X: Fp = Fp([
-    0x890dc9e4867545c3,
-    0x2af322533285a5d5,
-    0x50880866309b7e2c,
-    0xa20d1b8c7e881024,
-    0x14e4f04fe2db9068,
-    0x14e56d3f1564853a,
-]);
+const PSI_X: Fp = Fp::from_hex("1a0111ea397fe699ec02408663d4de85aa0d857d89759ad4897d29650fb85f9b409427eb4f49fffd8bfd00000000aaad");
 /// psi y coefficient: 1 / (1+u)^((p-1)/2).
 const PSI_Y: Fp2 = Fp2 {
-    c0: Fp([
-        0x3e2f585da55c9ad1,
-        0x4294213d86c18183,
-        0x382844c88b623732,
-        0x92ad2afd19103e18,
-        0x1d794e4fac7cf0b9,
-        0x0bd592fc7d825ec8,
-    ]),
-    c1: Fp([
-        0x7bcfa7a25aa30fda,
-        0xdc17dec12a927e7c,
-        0x2f088dd86b4ebef1,
-        0xd1ca2087da74d4a7,
-        0x2da2596696cebc1d,
-        0x0e2b7eedbbfd87d2,
-    ]),
+    c0: Fp::from_hex("135203e60180a68ee2e9c448d77a2cd91c3dedd930b1cf60ef396489f61eb45e304466cf3e67fa0af1ee7b04121bdea2"),
+    c1: Fp::from_hex("6af0e0437ff400b6831e36d6bd17ffe48395dabc2d3435e77f76e17009241c5ee67992f72ec05f4c81084fbede3cc09"),
 };
 /// psi^2 x coefficient: 1 / 2^((p-1)/3) (real).
-const PSI2_X: Fp = Fp([
-    0xcd03c9e48671f071,
-    0x5dab22461fcda5d2,
-    0x587042afd3851b95,
-    0x8eb60ebe01bacb9e,
-    0x03f97d6e83d050d2,
-    0x18f0206554638741,
-]);
+const PSI2_X: Fp = Fp::from_hex("1a0111ea397fe699ec02408663d4de85aa0d857d89759ad4897d29650fb85f9b409427eb4f49fffd8bfd00000000aaac");
 
 fn is_inf(p: &[u8; 192]) -> bool {
     p[0] & 0x40 != 0

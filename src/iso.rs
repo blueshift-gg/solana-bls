@@ -5,122 +5,31 @@
 use crate::{encode_g2, Fp, Fp2, INFINITY};
 
 /// k_(1,0) = K10 (1 + u)
-const K10: Fp = Fp([
-    0x47f671c71ce05e62,
-    0x06dd57071206393e,
-    0x7c80cd2af3fd71a2,
-    0x048103ea9e6cd062,
-    0xc54516acc8d037f6,
-    0x13808f550920ea41,
-]);
+const K10: Fp = Fp::from_hex("5c759507e8e333ebb5b7a9a47d7ed8532c52d39fd3a042a88b58423c50ae15d5c2638e343d9c71c6238aaaaaaaa97d6");
 /// k_(1,1) = K11 u
-const K11: Fp = Fp([
-    0x5fe55555554c71d0,
-    0x873fffdd236aaaa3,
-    0x6a6b4619b26ef918,
-    0x21c2888408874945,
-    0x2836cda7028cabc5,
-    0x0ac73310a7fd5abd,
-]);
+const K11: Fp = Fp::from_hex("11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71a");
 /// k_(1,2).c0
-const K12_0: Fp = Fp([
-    0x0a0c5555555971c3,
-    0xdb0c00101f9eaaae,
-    0xb1fb2f941d797997,
-    0xd3960742ef416e1c,
-    0xb70040e2c20556f4,
-    0x149d7861e581393b,
-]);
+const K12_0: Fp = Fp::from_hex("11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71e");
 /// k_(1,2).c1
-const K12_1: Fp = Fp([
-    0xaff2aaaaaaa638e8,
-    0x439fffee91b55551,
-    0xb535a30cd9377c8c,
-    0x90e144420443a4a2,
-    0x941b66d3814655e2,
-    0x0563998853fead5e,
-]);
+const K12_1: Fp = Fp::from_hex("8ab05f8bdd54cde190937e76bc3e447cc27c3d6fbd7063fcd104635a790520c0a395554e5c6aaaa9354ffffffffe38d");
 /// k_(1,3) = K13
-const K13: Fp = Fp([
-    0x40aac71c71c725ed,
-    0x190955557a84e38e,
-    0xd817050a8f41abc3,
-    0xd86485d4c87f6fb1,
-    0x696eb479f885d059,
-    0x198e1a74328002d2,
-]);
+const K13: Fp = Fp::from_hex("171d6541fa38ccfaed6dea691f5fb614cb14b4e7f4e810aa22d6108f142b85757098e38d0f671c7188e2aaaaaaaa5ed1");
 /// k_(2,0) = K20 u (k_(2,1) = 12 (1 - u))
-const K20: Fp = Fp([
-    0x1f3affffff13ab97,
-    0xf25bfc611da3ff3e,
-    0xca3757cb3819b208,
-    0x3e6427366f8cec18,
-    0x03977bc86095b089,
-    0x04f69db13f39a952,
-]);
+const K20: Fp = Fp::from_hex("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaa63");
 /// k_(3,0) = K30 (1 + u)
-const K30: Fp = Fp([
-    0x96d8f684bdfc77be,
-    0xb530e4f43b66d0e2,
-    0x184a88ff379652fd,
-    0x57cb23ecfae804e1,
-    0x0fd2e39eada3eba9,
-    0x08c8055e31c5d5c3,
-]);
+const K30: Fp = Fp::from_hex("1530477c7ab4113b59a4c18b076d11930f7da5d4a07f649bf54439d87d27e500fc8c25ebf8c92f6812cfc71c71c6d706");
 /// k_(3,1) = K31 u
-const K31: Fp = Fp([
-    0xbf0a71c71c91b406,
-    0x4d6d55d28b7638fd,
-    0x9d82f98e5f205aee,
-    0xa27aa27b1d1a18d5,
-    0x02c3b2b2d2938e86,
-    0x0c7d13420b09807f,
-]);
+const K31: Fp = Fp::from_hex("5c759507e8e333ebb5b7a9a47d7ed8532c52d39fd3a042a88b58423c50ae15d5c2638e343d9c71c6238aaaaaaaa97be");
 /// k_(3,2).c0
-const K32_0: Fp = Fp([
-    0xd7f9555555531c74,
-    0x21cffff748daaaa8,
-    0x5a9ad1866c9bbe46,
-    0x4870a2210221d251,
-    0x4a0db369c0a32af1,
-    0x02b1ccc429ff56af,
-]);
+const K32_0: Fp = Fp::from_hex("11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71c");
 /// k_(3,2).c1
-const K32_1: Fp = Fp([
-    0xe205aaaaaaac8e37,
-    0xfcdc000768795556,
-    0x0c96011a8a1537dd,
-    0x1c06a963f163406e,
-    0x010df44c82a881e6,
-    0x174f45260f808feb,
-]);
+const K32_1: Fp = Fp::from_hex("8ab05f8bdd54cde190937e76bc3e447cc27c3d6fbd7063fcd104635a790520c0a395554e5c6aaaa9354ffffffffe38f");
 /// k_(3,3) = K33
-const K33: Fp = Fp([
-    0xa470bda12f67f35c,
-    0xc0fe38e23327b425,
-    0xc9d3d0f2c6f0678d,
-    0x1c55c9935b5a982e,
-    0x27f6c0e2f0746764,
-    0x117c5e6e28aa9054,
-]);
+const K33: Fp = Fp::from_hex("124c9ad43b6cf79bfbf7043de3811ad0761b0f37a1e26286b0e977c69aa274524e79097a56dc4bd9e1b371c71c718b10");
 /// k_(4,0) = K40 (1 + u)
-const K40: Fp = Fp([
-    0x0162fffffa765adf,
-    0x8f7bea480083fb75,
-    0x561b3c2259e93611,
-    0x11e19fc1a9c875d5,
-    0xca713efc00367660,
-    0x03c6a03d41da1151,
-]);
+const K40: Fp = Fp::from_hex("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffa8fb");
 /// k_(4,1) = K41 u (k_(4,2) = 18 (1 - u))
-const K41: Fp = Fp([
-    0x5db0fffffd3b02c5,
-    0xd713f52358ebfdba,
-    0x5ea60761a84d161a,
-    0xbb2c75a34ea6c44a,
-    0x0ac6735921c1119b,
-    0x0ee3d913bdacfbf6,
-]);
+const K41: Fp = Fp::from_hex("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffa9d3");
 
 const K12: Fp2 = Fp2 {
     c0: K12_0,

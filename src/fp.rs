@@ -1,52 +1,27 @@
-//! BLS12-381 base field Fp (Montgomery form, 6x64-bit limbs).
+//! BLS12-381 base field Fp: Montgomery form (R = 2^406) in 14 x 29-bit limbs.
+//!
+//! SBPF v3 has no 64x64 -> 128 high multiply, so products are kept below
+//! 2^58 (29-bit limbs) and column sums accumulate in a u64 without carries
+//! (see `gen/fp29.py`). Every `Fp` is normalized: limbs < 2^29 and value < p,
+//! so equality is limb equality.
+
+#[rustfmt::skip]
+#[path = "fp29_gen.rs"]
+mod gen;
+
+use gen::{mont_mul, mont_redc, mont_sqr, P};
+
+const W: u32 = 29;
+const M: u64 = (1 << W) - 1;
+const N: usize = 14;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub struct Fp(pub(crate) [u64; 6]);
+pub struct Fp(pub(crate) [u64; N]);
 
-const P: [u64; 6] = [
-    0xb9feffffffffaaab,
-    0x1eabfffeb153ffff,
-    0x6730d2a0f6b0f624,
-    0x64774b84f38512bf,
-    0x4b1ba7b6434bacd7,
-    0x1a0111ea397fe69a,
-];
-/// -p^{-1} mod 2^64.
-const INV: u64 = 0x89f3fffcfffcfffd;
-/// R mod p, R = 2^384.
-const R1: [u64; 6] = [
-    0x760900000002fffd,
-    0xebf4000bc40c0002,
-    0x5f48985753c758ba,
-    0x77ce585370525745,
-    0x5c071a97a256ec6d,
-    0x15f65ec3fa80e493,
-];
-/// R^2 mod p.
-const R2: [u64; 6] = [
-    0xf4df1f341c341746,
-    0x0a76e6a609d104f1,
-    0x8de5476c4c95b6d5,
-    0x67eb88a9939d83c0,
-    0x9a793e85b519952d,
-    0x11988fe592cae3aa,
-];
-
+/// a >= p, for normalized limbs.
 #[inline(always)]
-fn adc(a: u64, b: u64, carry: u64) -> (u64, u64) {
-    let t = a as u128 + b as u128 + carry as u128;
-    (t as u64, (t >> 64) as u64)
-}
-
-#[inline(always)]
-fn sbb(a: u64, b: u64, borrow: u64) -> (u64, u64) {
-    let t = (a as u128).wrapping_sub(b as u128 + borrow as u128);
-    (t as u64, (t >> 127) as u64)
-}
-
-/// a >= p (as plain integers).
-fn geq_p(a: &[u64; 6]) -> bool {
-    let mut i = 6;
+fn geq_p(a: &[u64; N]) -> bool {
+    let mut i = N;
     while i > 0 {
         i -= 1;
         if a[i] != P[i] {
@@ -56,158 +31,305 @@ fn geq_p(a: &[u64; 6]) -> bool {
     true
 }
 
-fn sub_p(a: &[u64; 6]) -> [u64; 6] {
-    let mut r = [0u64; 6];
-    let mut b = 0;
-    for i in 0..6 {
-        let (v, nb) = sbb(a[i], P[i], b);
-        r[i] = v;
-        b = nb;
+/// `a - p` for normalized `a >= p`.
+#[inline(always)]
+fn sub_p_in_place(a: &mut [u64; N]) {
+    let mut borrow = 0u64;
+    for i in 0..N {
+        let v = a[i].wrapping_sub(P[i]).wrapping_sub(borrow);
+        borrow = v >> 63;
+        a[i] = v & M;
+    }
+}
+
+/// Normalized `a` (< 2p) to `a mod p`.
+#[inline(always)]
+fn reduce_once(mut a: [u64; N]) -> [u64; N] {
+    let mut t = [0u64; N];
+    let mut borrow = 0u64;
+    for i in 0..N {
+        let v = a[i].wrapping_sub(P[i]).wrapping_sub(borrow);
+        borrow = v >> 63;
+        t[i] = v & M;
+    }
+    if borrow == 0 {
+        a = t;
+    }
+    a
+}
+
+/// 384-bit little-endian u64 words to 29-bit limbs (value must be < 2^406).
+const fn limbs_from_u64s(x: &[u64; 6]) -> [u64; N] {
+    let mut r = [0u64; N];
+    let mut i = 0;
+    while i < N {
+        let bit = i * W as usize;
+        let (w, s) = (bit / 64, bit % 64);
+        let mut v = if w < 6 { x[w] >> s } else { 0 };
+        if s + W as usize > 64 && w + 1 < 6 {
+            v |= x[w + 1] << (64 - s);
+        }
+        r[i] = v & M;
+        i += 1;
     }
     r
 }
 
-/// CIOS Montgomery multiplication: a*b*R^{-1} mod p, for a*b < p*R.
-fn mont_mul(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
-    let mut t = [0u64; 8];
-    for i in 0..6 {
-        let mut c = 0u64;
-        for j in 0..6 {
-            let v = t[j] as u128 + (a[j] as u128) * (b[i] as u128) + c as u128;
-            t[j] = v as u64;
-            c = (v >> 64) as u64;
+/// Normalized limbs (value < 2^384) to little-endian u64 words.
+#[inline(always)]
+fn u64s_from_limbs(l: &[u64; N]) -> [u64; 6] {
+    let mut r = [0u64; 6];
+    for (i, &v) in l.iter().enumerate() {
+        let bit = i * W as usize;
+        let (w, s) = (bit / 64, bit % 64);
+        r[w] |= v << s;
+        if s + W as usize > 64 && w + 1 < 6 {
+            r[w + 1] |= v >> (64 - s);
         }
-        let (v, c2) = adc(t[6], c, 0);
-        t[6] = v;
-        t[7] = c2;
-
-        let m = t[0].wrapping_mul(INV);
-        let v = t[0] as u128 + (m as u128) * (P[0] as u128);
-        let mut c = (v >> 64) as u64;
-        for j in 1..6 {
-            let v = t[j] as u128 + (m as u128) * (P[j] as u128) + c as u128;
-            t[j - 1] = v as u64;
-            c = (v >> 64) as u64;
-        }
-        let (v, c2) = adc(t[6], c, 0);
-        t[5] = v;
-        t[6] = t[7] + c2;
     }
-    let r = [t[0], t[1], t[2], t[3], t[4], t[5]];
-    if t[6] != 0 || geq_p(&r) {
-        sub_p(&r)
+    r
+}
+
+fn u64s_from_be(b: &[u8; 48]) -> [u64; 6] {
+    let mut l = [0u64; 6];
+    for (i, v) in l.iter_mut().enumerate() {
+        *v = u64::from_be_bytes(b[40 - 8 * i..48 - 8 * i].try_into().unwrap());
+    }
+    l
+}
+
+fn be_from_u64s(l: &[u64; 6]) -> [u8; 48] {
+    let mut o = [0u8; 48];
+    for (i, v) in l.iter().enumerate() {
+        o[40 - 8 * i..48 - 8 * i].copy_from_slice(&v.to_be_bytes());
+    }
+    o
+}
+
+/// Compile-time Montgomery multiplication (loop form; constants only).
+const fn mont_mul_const(a: &[u64; N], b: &[u64; N]) -> [u64; N] {
+    let mut t = [0u64; 2 * N];
+    let mut i = 0;
+    while i < N {
+        let mut j = 0;
+        while j < N {
+            t[i + j] += a[i] * b[j];
+            j += 1;
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < N {
+        let m = t[i].wrapping_mul(gen::PINV) & M;
+        let mut j = 0;
+        while j < N {
+            t[i + j] += m * P[j];
+            j += 1;
+        }
+        t[i + 1] += t[i] >> W;
+        i += 1;
+    }
+    let mut r = [0u64; N];
+    let mut c = 0u64;
+    let mut i = 0;
+    while i < N {
+        let v = t[N + i] + c;
+        r[i] = v & M;
+        c = v >> W;
+        i += 1;
+    }
+    // Conditional subtraction of p.
+    let mut s = [0u64; N];
+    let mut borrow = 0u64;
+    let mut i = 0;
+    while i < N {
+        let v = r[i].wrapping_sub(P[i]).wrapping_sub(borrow);
+        borrow = v >> 63;
+        s[i] = v & M;
+        i += 1;
+    }
+    if borrow == 0 {
+        s
     } else {
         r
     }
 }
 
+const fn hex_digit(c: u8) -> u64 {
+    match c {
+        b'0'..=b'9' => (c - b'0') as u64,
+        b'a'..=b'f' => (c - b'a' + 10) as u64,
+        b'A'..=b'F' => (c - b'A' + 10) as u64,
+        _ => panic!("bad hex digit"),
+    }
+}
+
+/// R^2 mod p.
+const R2: [u64; N] = [
+    364836782, 271699214, 48075752, 153248547, 242101458, 292048298, 292611547, 143533489,
+    456549273, 475230023, 220175548, 41465471, 514222635, 12,
+];
+/// R^3 mod p (Montgomery form of R^2).
+const R3: [u64; N] = mont_mul_const(&R2, &R2);
+
 impl Fp {
-    pub const ZERO: Fp = Fp([0; 6]);
-    /// Montgomery form of 1.
-    pub const ONE: Fp = Fp(R1);
+    pub const ZERO: Fp = Fp([0; N]);
+    /// Montgomery form of 1 (R mod p).
+    pub const ONE: Fp = Fp(mont_mul_const(&R2, &{
+        let mut one = [0u64; N];
+        one[0] = 1;
+        one
+    }));
+
+    /// The canonical element with big-endian hex digits `s` (compile time).
+    pub const fn from_hex(s: &str) -> Fp {
+        let s = s.as_bytes();
+        let mut x = [0u64; 6];
+        let mut i = 0;
+        while i < s.len() {
+            let d = hex_digit(s[s.len() - 1 - i]);
+            x[i / 16] |= d << (4 * (i % 16));
+            i += 1;
+        }
+        let l = limbs_from_u64s(&x);
+        // Must be < p.
+        let mut k = N;
+        while k > 0 {
+            k -= 1;
+            if l[k] != P[k] {
+                assert!(l[k] < P[k], "constant >= p");
+                break;
+            }
+            assert!(k > 0, "constant >= p");
+        }
+        Fp(mont_mul_const(&l, &R2))
+    }
 
     pub fn add(&self, o: &Fp) -> Fp {
-        let mut r = [0u64; 6];
-        let mut c = 0;
-        for i in 0..6 {
-            let (v, nc) = adc(self.0[i], o.0[i], c);
-            r[i] = v;
-            c = nc;
+        let mut r = [0u64; N];
+        let mut c = 0u64;
+        for i in 0..N {
+            let v = self.0[i] + o.0[i] + c;
+            r[i] = v & M;
+            c = v >> W;
         }
-        // p < 2^381 so the sum never overflows 384 bits.
+        // p < 2^381, so the sum fits the 406-bit limbs (c == 0).
         if geq_p(&r) {
-            r = sub_p(&r);
+            sub_p_in_place(&mut r);
         }
         Fp(r)
     }
 
     pub fn sub(&self, o: &Fp) -> Fp {
-        let mut r = [0u64; 6];
-        let mut b = 0;
-        for i in 0..6 {
-            let (v, nb) = sbb(self.0[i], o.0[i], b);
-            r[i] = v;
-            b = nb;
+        let mut r = [0u64; N];
+        let mut borrow = 0u64;
+        for i in 0..N {
+            let v = self.0[i].wrapping_sub(o.0[i]).wrapping_sub(borrow);
+            borrow = v >> 63;
+            r[i] = v & M;
         }
-        if b != 0 {
-            let mut c = 0;
-            for i in 0..6 {
-                let (v, nc) = adc(r[i], P[i], c);
-                r[i] = v;
-                c = nc;
+        if borrow != 0 {
+            let mut c = 0u64;
+            for i in 0..N {
+                let v = r[i] + P[i] + c;
+                r[i] = v & M;
+                c = v >> W;
             }
         }
         Fp(r)
     }
 
     pub fn neg(&self) -> Fp {
-        Fp::ZERO.sub(self)
+        if self.is_zero() {
+            return *self;
+        }
+        let mut r = [0u64; N];
+        let mut borrow = 0u64;
+        for i in 0..N {
+            let v = P[i].wrapping_sub(self.0[i]).wrapping_sub(borrow);
+            borrow = v >> 63;
+            r[i] = v & M;
+        }
+        Fp(r)
     }
 
     pub fn mul(&self, o: &Fp) -> Fp {
-        Fp(mont_mul(&self.0, &o.0))
+        Fp(reduce_once(mont_mul(&self.0, &o.0)))
     }
 
     pub fn square(&self) -> Fp {
-        self.mul(self)
+        Fp(reduce_once(mont_sqr(&self.0)))
     }
 
     pub fn is_zero(&self) -> bool {
-        self.0 == [0; 6]
+        self.0 == [0; N]
     }
 
-    /// Big-endian canonical bytes to limbs (little-endian u64s).
-    fn limbs_from_be(b: &[u8; 48]) -> [u64; 6] {
-        let mut l = [0u64; 6];
-        for i in 0..6 {
-            let mut w = [0u8; 8];
-            w.copy_from_slice(&b[40 - 8 * i..48 - 8 * i]);
-            l[i] = u64::from_be_bytes(w);
-        }
-        l
+    /// The canonical integer (out of Montgomery form), as 29-bit limbs.
+    fn canonical_limbs(&self) -> [u64; N] {
+        reduce_once(mont_redc(&self.0))
     }
 
     /// Parse a canonical big-endian element; `None` if >= p.
     pub fn from_bytes_be(b: &[u8; 48]) -> Option<Fp> {
-        let l = Self::limbs_from_be(b);
+        let l = limbs_from_u64s(&u64s_from_be(b));
         if geq_p(&l) {
             return None;
         }
-        Some(Fp(mont_mul(&l, &R2)))
-    }
-
-    fn to_limbs(&self) -> [u64; 6] {
-        mont_mul(&self.0, &[1, 0, 0, 0, 0, 0])
+        Some(Fp(reduce_once(mont_mul(&l, &R2))))
     }
 
     pub fn to_bytes_be(&self) -> [u8; 48] {
-        let l = self.to_limbs();
-        let mut o = [0u8; 48];
-        for i in 0..6 {
-            o[40 - 8 * i..48 - 8 * i].copy_from_slice(&l[i].to_be_bytes());
-        }
-        o
+        be_from_u64s(&u64s_from_limbs(&self.canonical_limbs()))
     }
 
     /// Reduce a 512-bit big-endian integer mod p (for hash_to_field, L = 64).
     pub fn from_u512_be(b: &[u8; 64]) -> Fp {
         let mut lo = [0u8; 48];
         lo.copy_from_slice(&b[16..]);
-        let lo = Self::limbs_from_be(&lo);
-        let mut hi = [0u64; 6];
-        hi[1] = u64::from_be_bytes(b[0..8].try_into().unwrap());
-        hi[0] = u64::from_be_bytes(b[8..16].try_into().unwrap());
-        // lo < 2^384 and R2 < p, so lo*R2 < p*R: mont_mul yields Mont(lo mod p).
-        let lo_m = Fp(mont_mul(&lo, &R2));
-        // Mont(hi), then multiply by Mont(R) = R2 to get Mont(hi * 2^384).
-        let hi_m = Fp(mont_mul(&hi, &R2));
-        let hi_shifted = hi_m.mul(&Fp(R2));
-        lo_m.add(&hi_shifted)
+        let lo = u64s_from_be(&lo);
+        let hi = [
+            u64::from_be_bytes(b[8..16].try_into().unwrap()),
+            u64::from_be_bytes(b[0..8].try_into().unwrap()),
+            0,
+            0,
+            0,
+            0,
+        ];
+        // v = hi * 2^384 + lo. Split at 2^406 instead: v = h * R + l with
+        // l < R (14 limbs) and h < 2^106. Mont(v) = l*R2/R + h*R3/R, and both
+        // products are < p*R.
+        let all = {
+            let mut w = [0u64; 9];
+            w[..6].copy_from_slice(&lo);
+            w[6] = hi[0];
+            w[7] = hi[1];
+            w
+        };
+        let mut l = [0u64; N];
+        let mut h = [0u64; N];
+        for i in 0..18 {
+            let bit = i * W as usize;
+            let (w, s) = (bit / 64, bit % 64);
+            let mut v = all[w] >> s;
+            if s + W as usize > 64 {
+                v |= all[w + 1] << (64 - s);
+            }
+            let v = v & M;
+            if i < N {
+                l[i] = v;
+            } else {
+                h[i - N] = v;
+            }
+        }
+        let a = Fp(reduce_once(mont_mul(&l, &R2)));
+        let b = Fp(reduce_once(mont_mul(&h, &R3)));
+        a.add(&b)
     }
 
     /// RFC 9380 sgn0 for m = 1: parity of the canonical integer.
     pub fn sgn0(&self) -> bool {
-        self.to_limbs()[0] & 1 == 1
+        self.canonical_limbs()[0] & 1 == 1
     }
 
     #[cfg(feature = "std")]
@@ -263,6 +385,7 @@ mod tests {
     use super::*;
     use num_bigint::BigUint;
     use rand::{rngs::StdRng, RngCore, SeedableRng};
+    use std::{vec, vec::Vec};
 
     pub(crate) const P_HEX: &str = "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab";
 
@@ -277,57 +400,119 @@ mod tests {
         o
     }
 
+    fn big(a: &Fp) -> BigUint {
+        BigUint::from_bytes_be(&a.to_bytes_be())
+    }
+
+    /// Internal invariants: normalized limbs, value < p.
+    fn check_inv(a: &Fp) {
+        assert!(a.0.iter().all(|&l| l <= M), "limb overflow {:?}", a.0);
+        assert!(!geq_p(&a.0), "not reduced");
+    }
+
     pub(crate) fn rand_fp(rng: &mut StdRng) -> Fp {
         let mut b = [0u8; 64];
         rng.fill_bytes(&mut b);
         Fp::from_u512_be(&b)
     }
 
+    /// Random elements plus the edge values 0, 1, 2, p-1, p-2.
+    fn samples(seed: u64, n: usize) -> Vec<Fp> {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let pm = |k: u8| Fp::from_bytes_be(&to48(&(p() - k))).unwrap();
+        let mut v = vec![Fp::ZERO, Fp::ONE, Fp::ONE.add(&Fp::ONE), pm(1), pm(2)];
+        v.extend((0..n).map(|_| rand_fp(&mut rng)));
+        v
+    }
+
     #[test]
-    fn mul_matches_bigint() {
-        let mut rng = StdRng::seed_from_u64(1);
+    fn mul_square_match_bigint() {
         let p = p();
-        for _ in 0..1000 {
-            let (a, b) = (rand_fp(&mut rng), rand_fp(&mut rng));
-            let ab = BigUint::from_bytes_be(&a.to_bytes_be())
-                * BigUint::from_bytes_be(&b.to_bytes_be())
-                % &p;
-            assert_eq!(a.mul(&b).to_bytes_be(), to48(&ab));
-            assert_eq!(a.square(), a.mul(&a));
+        let s = samples(1, 300);
+        for a in &s {
+            for b in s.iter().take(40) {
+                let r = a.mul(b);
+                check_inv(&r);
+                assert_eq!(big(&r), big(a) * big(b) % &p);
+            }
+            let sq = a.square();
+            check_inv(&sq);
+            assert_eq!(big(&sq), big(a) * big(a) % &p);
         }
+        let pm1 = Fp::from_bytes_be(&to48(&(&p - 1u8))).unwrap();
+        assert_eq!(pm1.square(), Fp::ONE);
+        assert_eq!(pm1.mul(&pm1), Fp::ONE);
     }
 
     #[test]
     fn add_sub_neg_match_bigint() {
-        let mut rng = StdRng::seed_from_u64(2);
         let p = p();
-        for _ in 0..1000 {
-            let (a, b) = (rand_fp(&mut rng), rand_fp(&mut rng));
-            let (ba, bb) = (
-                BigUint::from_bytes_be(&a.to_bytes_be()),
-                BigUint::from_bytes_be(&b.to_bytes_be()),
-            );
-            assert_eq!(a.add(&b).to_bytes_be(), to48(&((&ba + &bb) % &p)));
-            assert_eq!(a.sub(&b).to_bytes_be(), to48(&((&ba + &p - &bb) % &p)));
-            assert_eq!(a.neg().to_bytes_be(), to48(&((&p - &ba) % &p)));
+        let s = samples(2, 200);
+        for a in &s {
+            for b in s.iter().take(40) {
+                let (ba, bb) = (big(a), big(b));
+                for (r, want) in [
+                    (a.add(b), (&ba + &bb) % &p),
+                    (a.sub(b), (&ba + &p - &bb) % &p),
+                ] {
+                    check_inv(&r);
+                    assert_eq!(big(&r), want);
+                }
+            }
+            let n = a.neg();
+            check_inv(&n);
+            assert_eq!(big(&n), (&p - big(a)) % &p);
         }
         assert!(Fp::ZERO.neg().is_zero());
+    }
+
+    #[test]
+    fn bytes_roundtrip_bigint() {
+        let mut rng = StdRng::seed_from_u64(10);
+        let p = p();
+        for _ in 0..2000 {
+            let mut b = [0u8; 48];
+            rng.fill_bytes(&mut b);
+            b[0] &= 0x1f;
+            let x = BigUint::from_bytes_be(&b);
+            match Fp::from_bytes_be(&b) {
+                Some(a) => {
+                    assert!(x < p);
+                    check_inv(&a);
+                    assert_eq!(a.to_bytes_be(), b);
+                }
+                None => assert!(x >= p),
+            }
+        }
     }
 
     #[test]
     fn from_u512_reduces() {
         let mut rng = StdRng::seed_from_u64(3);
         let p = p();
-        for _ in 0..1000 {
+        for _ in 0..2000 {
             let mut b = [0u8; 64];
             rng.fill_bytes(&mut b);
             let x = BigUint::from_bytes_be(&b) % &p;
-            assert_eq!(Fp::from_u512_be(&b).to_bytes_be(), to48(&x));
+            let a = Fp::from_u512_be(&b);
+            check_inv(&a);
+            assert_eq!(a.to_bytes_be(), to48(&x));
         }
-        assert_eq!(
-            Fp::from_u512_be(&[0xff; 64]).to_bytes_be(),
-            to48(&(((BigUint::from(1u8) << 512) - 1u8) % &p))
-        );
+        for fill in [0x00u8, 0xff] {
+            assert_eq!(
+                Fp::from_u512_be(&[fill; 64]).to_bytes_be(),
+                to48(&(BigUint::from_bytes_be(&[fill; 64]) % &p))
+            );
+        }
+    }
+
+    #[test]
+    fn from_hex_matches_bytes() {
+        let a = Fp::from_hex("11c4ff711ec210c74cec7f673684c72cc8eb1e458445999c64615cbacab4a8324828bbbad70a777747a173333332f8e8");
+        let b = BigUint::parse_bytes(b"11c4ff711ec210c74cec7f673684c72cc8eb1e458445999c64615cbacab4a8324828bbbad70a777747a173333332f8e8", 16).unwrap();
+        assert_eq!(a.to_bytes_be(), to48(&b));
+        assert_eq!(Fp::from_hex("1"), Fp::ONE);
+        assert_eq!(Fp::from_hex("0"), Fp::ZERO);
     }
 
     #[test]
@@ -346,6 +531,15 @@ mod tests {
         assert_eq!(Fp::ONE.to_bytes_be(), one);
         assert_eq!(Fp::from_bytes_be(&one).unwrap(), Fp::ONE);
         assert_eq!(Fp::ZERO.to_bytes_be(), [0u8; 48]);
+        assert!(Fp::ONE.sgn0());
+        assert!(!Fp::ZERO.sgn0());
+    }
+
+    #[test]
+    fn sgn0_matches_parity() {
+        for a in samples(11, 500) {
+            assert_eq!(a.sgn0(), big(&a).bit(0));
+        }
     }
 
     #[cfg(feature = "std")]

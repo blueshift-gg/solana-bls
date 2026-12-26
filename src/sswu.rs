@@ -5,41 +5,13 @@
 use crate::{Fp, Fp2};
 
 /// 240 (Montgomery form).
-const C240: Fp = Fp([
-    0xe53a000003135242,
-    0x01080c0fdef80285,
-    0xe7889edbe340f6bd,
-    0x0b51375126310601,
-    0x02d6985717c744ab,
-    0x1220b4e979ea5467,
-]);
+const C240: Fp = Fp::from_hex("f0");
 /// 1012.
-const C1012: Fp = Fp([
-    0x22ea00000cf89db2,
-    0x6ec832df71380aa4,
-    0x6e1b94403db5a66e,
-    0x75bf3c53a79473ba,
-    0x3dd3a569412c0a34,
-    0x125cdb5e74dc4fd1,
-]);
+const C1012: Fp = Fp::from_hex("3f4");
 /// 253/60: -B'/A' = (253/60)(-1 + u).
-const C253_60: Fp = Fp([
-    0x29c2aaaaaab85af8,
-    0xbf133368e30eeefa,
-    0xc7a27a7206cffb45,
-    0x9dee04ce44c9425c,
-    0x04a15ce53464ce83,
-    0x0b8fcaf5b59dac95,
-]);
+const C253_60: Fp = Fp::from_hex("11c4ff711ec210c74cec7f673684c72cc8eb1e458445999c64615cbacab4a8324828bbbad70a777747a173333332f8e8");
 /// 253/300: B'/(Z A') = (253/300)(-1 + 3u).
-const C253_300: Fp = Fp([
-    0xc726bbbbbbbe6787,
-    0xf9263d7b1dad62fe,
-    0x095d75d09919c9e1,
-    0x66e11010a4dc776c,
-    0x4325cdb8b189b245,
-    0x07835f5ffc9f83d6,
-]);
+const C253_300: Fp = Fp::from_hex("185b749ecdc0557018456c7340bd7ee8788e75ab76dec752003a87d9544b4cf3c091bf2452787e4ad652b0a3d709ed84");
 
 /// A' = 240u.
 pub const A: Fp2 = Fp2 {

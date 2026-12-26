@@ -7,14 +7,7 @@ use crate::{
 };
 
 /// 4 (Montgomery form); E2: y^2 = x^3 + 4(1+u).
-const C4: Fp = Fp([
-    0xaa270000000cfff3,
-    0x53cc0032fc34000a,
-    0x478fe97a6b0a807f,
-    0xb1d37ebee6ba24d7,
-    0x8ec9733bbf78ab2f,
-    0x09d645513d83de7e,
-]);
+const C4: Fp = Fp::from_hex("4");
 
 fn on_curve(x: &Fp2, y: &Fp2) -> bool {
     let rhs = x.square().mul(x).add(&Fp2 { c0: C4, c1: C4 });

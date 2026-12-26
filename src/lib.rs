@@ -1,6 +1,6 @@
 #![no_std]
 
-#[cfg(feature = "std")]
+#[cfg(any(feature = "std", test))]
 extern crate std;
 
 pub mod cofactor;
@@ -79,6 +79,7 @@ impl Hints {
 /// caller's DST), checking `hints` instead of computing square roots and
 /// inversions. Returns H(m) as BE Zcash uncompressed bytes, or `None` if any
 /// hint is wrong (or `A::add` fails). no_std, allocation-free.
+#[inline(never)]
 pub fn hash_to_g2_verify<H: Sha256, A: G2Add>(
     msg: &[u8],
     dst: &[u8],
@@ -91,6 +92,7 @@ pub fn hash_to_g2_verify<H: Sha256, A: G2Add>(
     cofactor::clear_cofactor::<A>(&r)
 }
 
+#[inline(never)]
 fn map_to_curve_verify(u: &Fp2, h: &MapHints) -> Option<[u8; 192]> {
     let (x, y) = sswu::verify(u, &h.y, &h.inv_sswu)?;
     iso::verify(&x, &y, &h.inv_iso)
