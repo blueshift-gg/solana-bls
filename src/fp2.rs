@@ -38,24 +38,16 @@ impl Fp2 {
         }
     }
 
-    /// Karatsuba with u^2 = -1.
+    /// Karatsuba with u^2 = -1 (lazy reduction, see [`crate::fp::fp2_mul`]).
     pub fn mul(&self, o: &Fp2) -> Fp2 {
-        let aa = self.c0.mul(&o.c0);
-        let bb = self.c1.mul(&o.c1);
-        let cross = self.c0.add(&self.c1).mul(&o.c0.add(&o.c1));
-        Fp2 {
-            c0: aa.sub(&bb),
-            c1: cross.sub(&aa).sub(&bb),
-        }
+        let (c0, c1) = crate::fp::fp2_mul(&self.c0, &self.c1, &o.c0, &o.c1);
+        Fp2 { c0, c1 }
     }
 
     /// (a+b)(a-b) + 2ab*u.
     pub fn square(&self) -> Fp2 {
-        let ab = self.c0.mul(&self.c1);
-        Fp2 {
-            c0: self.c0.add(&self.c1).mul(&self.c0.sub(&self.c1)),
-            c1: ab.add(&ab),
-        }
+        let (c0, c1) = crate::fp::fp2_sqr(&self.c0, &self.c1);
+        Fp2 { c0, c1 }
     }
 
     /// Multiply by a base-field element (2 Fp multiplications).
@@ -184,6 +176,45 @@ mod tests {
         };
         assert_eq!(u.square(), Fp2::ONE.neg());
         assert_eq!(u.mul(&u), Fp2::ONE.neg());
+    }
+
+    /// Lazy-reduced mul vs the textbook formula on Fp, including edge values.
+    #[test]
+    fn mul_matches_fp_formula() {
+        let mut rng = StdRng::seed_from_u64(12);
+        let pm1 = Fp::ONE.neg();
+        let mut v = std::vec![Fp::ZERO, Fp::ONE, pm1, pm1.add(&pm1)];
+        v.extend((0..12).map(|_| rand_fp2(&mut rng).c0));
+        for a0 in &v {
+            for a1 in &v {
+                for (b0, b1) in [(a1, a0), (&pm1, &pm1), (a0, &Fp::ZERO), (&Fp::ZERO, a1)] {
+                    let (a, b) = (Fp2 { c0: *a0, c1: *a1 }, Fp2 { c0: *b0, c1: *b1 });
+                    let want = Fp2 {
+                        c0: a0.mul(b0).sub(&a1.mul(b1)),
+                        c1: a0.mul(b1).add(&a1.mul(b0)),
+                    };
+                    assert_eq!(a.mul(&b), want);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn square_matches_fp_formula() {
+        let mut rng = StdRng::seed_from_u64(13);
+        let pm1 = Fp::ONE.neg();
+        let mut v = std::vec![Fp::ZERO, Fp::ONE, pm1, pm1.add(&pm1)];
+        v.extend((0..20).map(|_| rand_fp2(&mut rng).c0));
+        for a0 in &v {
+            for a1 in &v {
+                let a = Fp2 { c0: *a0, c1: *a1 };
+                let want = Fp2 {
+                    c0: a0.square().sub(&a1.square()),
+                    c1: a0.mul(a1).add(&a0.mul(a1)),
+                };
+                assert_eq!(a.square(), want);
+            }
+        }
     }
 
     #[test]

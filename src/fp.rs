@@ -9,7 +9,7 @@
 #[path = "fp29_gen.rs"]
 mod gen;
 
-use gen::{mont_mul, mont_redc, mont_sqr, P};
+use gen::{mont_mul, mont_redc, mont_sqr, prod, prod_kara, redc_cross, redc_diff, P};
 
 const W: u32 = 29;
 const M: u64 = (1 << W) - 1;
@@ -45,15 +45,8 @@ fn sub_p_in_place(a: &mut [u64; N]) {
 /// Normalized `a` (< 2p) to `a mod p`.
 #[inline(always)]
 fn reduce_once(mut a: [u64; N]) -> [u64; N] {
-    let mut t = [0u64; N];
-    let mut borrow = 0u64;
-    for i in 0..N {
-        let v = a[i].wrapping_sub(P[i]).wrapping_sub(borrow);
-        borrow = v >> 63;
-        t[i] = v & M;
-    }
-    if borrow == 0 {
-        a = t;
+    if geq_p(&a) {
+        sub_p_in_place(&mut a);
     }
     a
 }
@@ -171,6 +164,55 @@ const R2: [u64; N] = [
 ];
 /// R^3 mod p (Montgomery form of R^2).
 const R3: [u64; N] = mont_mul_const(&R2, &R2);
+
+/// Signed REDC output (value in (-p, 2p), limb 13 signed) to `Fp`.
+#[inline(always)]
+fn normalize_signed(r: [i64; N]) -> Fp {
+    let mut o = [0u64; N];
+    if r[N - 1] < 0 {
+        let mut c = 0i64;
+        for i in 0..N {
+            let v = r[i] + P[i] as i64 + c;
+            o[i] = v as u64 & M;
+            c = v >> W;
+        }
+        Fp(o)
+    } else {
+        for i in 0..N {
+            o[i] = r[i] as u64;
+        }
+        Fp(reduce_once(o))
+    }
+}
+
+/// `(a0 + a1 u)(b0 + b1 u)` with u^2 = -1: Karatsuba on unreduced column
+/// products, two Montgomery reductions instead of three.
+pub(crate) fn fp2_mul(a0: &Fp, a1: &Fp, b0: &Fp, b1: &Fp) -> (Fp, Fp) {
+    let t0 = prod_kara(&a0.0, &b0.0);
+    let t1 = prod_kara(&a1.0, &b1.0);
+    // Limbs < 2^30, so columns stay < 14 * 2^60 (schoolbook: Karatsuba's
+    // half sums would exceed 2^64).
+    let sa: [u64; N] = core::array::from_fn(|i| a0.0[i] + a1.0[i]);
+    let sb: [u64; N] = core::array::from_fn(|i| b0.0[i] + b1.0[i]);
+    let t2 = prod(&sa, &sb);
+    (
+        normalize_signed(redc_diff(&t0, &t1)),
+        Fp(reduce_once(redc_cross(&t0, &t1, &t2))),
+    )
+}
+
+/// `(a0 + a1 u)^2 = (a0 + a1)(a0 - a1) + 2 a0 a1 u`. The sum and the
+/// doubling are left unreduced (limbs < 2^30, value < 2p): the fused
+/// multiply's columns stay < 42 * 2^58 and its output < 2p.
+pub(crate) fn fp2_sqr(a0: &Fp, a1: &Fp) -> (Fp, Fp) {
+    let s: [u64; N] = core::array::from_fn(|i| a0.0[i] + a1.0[i]);
+    let d2: [u64; N] = core::array::from_fn(|i| a0.0[i] << 1);
+    let diff = a0.sub(a1);
+    (
+        Fp(reduce_once(mont_mul(&s, &diff.0))),
+        Fp(reduce_once(mont_mul(&d2, &a1.0))),
+    )
+}
 
 impl Fp {
     pub const ZERO: Fp = Fp([0; N]);
