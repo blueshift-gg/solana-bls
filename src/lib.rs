@@ -127,6 +127,7 @@ pub(crate) fn encode_g2_scaled(x: &Fp2, y: &Fp2) -> [u8; 192] {
     o
 }
 
+#[cfg(feature = "std")]
 pub(crate) fn encode_g2(x: &Fp2, y: &Fp2) -> [u8; 192] {
     let mut o = [0u8; 192];
     o[..48].copy_from_slice(&x.c1.to_bytes_be());
@@ -141,6 +142,7 @@ pub(crate) type Decoded = Option<(Fp2, Fp2)>;
 
 /// Parses the Zcash uncompressed encoding (flags and canonicity only, no
 /// on-curve check). Outer `None`: malformed.
+#[cfg(feature = "std")]
 pub(crate) fn decode_g2(b: &[u8; 192]) -> Option<Decoded> {
     decode_g2_with(b, Fp::from_bytes_be)
 }

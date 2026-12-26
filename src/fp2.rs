@@ -17,6 +17,12 @@ impl Fp2 {
         c1: Fp::ZERO,
     };
 
+    /// R^-1 (see [`Fp::R_INV`]).
+    pub const R_INV: Fp2 = Fp2 {
+        c0: Fp::R_INV,
+        c1: Fp::ZERO,
+    };
+
     pub fn add(&self, o: &Fp2) -> Fp2 {
         Fp2 {
             c0: self.c0.add(&o.c0),
@@ -48,6 +54,30 @@ impl Fp2 {
     pub fn square(&self) -> Fp2 {
         let (c0, c1) = crate::fp::fp2_sqr(&self.c0, &self.c1);
         Fp2 { c0, c1 }
+    }
+
+    /// `self * k` for a small integer `k < 2^20` (no multiplications).
+    pub fn mul_small(&self, k: u64) -> Fp2 {
+        Fp2 {
+            c0: self.c0.mul_small(k),
+            c1: self.c1.mul_small(k),
+        }
+    }
+
+    /// `self * u = -c1 + c0 u`.
+    pub fn mul_u(&self) -> Fp2 {
+        Fp2 {
+            c0: self.c1.neg(),
+            c1: self.c0,
+        }
+    }
+
+    /// `self * (1 - u) = (c0 + c1) + (c1 - c0) u`.
+    pub fn mul_1mu(&self) -> Fp2 {
+        Fp2 {
+            c0: self.c0.add(&self.c1),
+            c1: self.c1.sub(&self.c0),
+        }
     }
 
     /// Multiply by a base-field element (2 Fp multiplications).
@@ -244,6 +274,17 @@ mod tests {
             };
             assert_eq!(a.mul_fp(&c), a.mul(&re));
             assert_eq!(a.mul_fp_u(&c), a.mul(&im));
+            let u = Fp2 {
+                c0: Fp::ZERO,
+                c1: Fp::ONE,
+            };
+            assert_eq!(a.mul_u(), a.mul(&u));
+            assert_eq!(a.mul_1mu(), a.mul(&Fp2::ONE.sub(&u)));
+            let nine = Fp2 {
+                c0: Fp::from_u64(9),
+                c1: Fp::ZERO,
+            };
+            assert_eq!(a.mul_small(9), a.mul(&nine));
             let b = rand_fp2(&mut rng);
             assert_eq!(a.mul(&b).conjugate(), a.conjugate().mul(&b.conjugate()));
             assert_eq!(a.conjugate().conjugate(), a);

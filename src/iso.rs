@@ -1,116 +1,146 @@
-//! RFC 9380 Appendix E.3: the 3-isogeny E2' -> E2. Coefficients are the RFC's
-//! k_(i,j) (Montgomery form); several have the shapes c(1+u), cu or c(1-u),
-//! which are multiplied with 2 (or 0) Fp multiplications instead of 3.
+//! RFC 9380 Appendix E.3: the 3-isogeny E2' -> E2.
+//!
+//! Every RFC constant k_(i,j) is a small rational times 1, u, (1+u) or
+//! (1-u), e.g. k_(1,3) = 1/9, k_(1,2) = (4/3)(1-u), k_(3,0) = (752/27)(1+u).
+//! Scaling x_num by 9 and y_num by 27 leaves only small integers, so all four
+//! polynomials cost x'^2, x'^3 and additions / small-integer multiples:
+//!
+//! ```text
+//! 9 x_num  =  x^3 + 12 (1-u) x^2 -  24 u x + 304 (1+u)
+//!   x_den  =  x^2 + 12 (1-u) x   -  72 u
+//! 27 y_num = -x^3 - 18 (1-u) x^2 + 264 u x + 752 (1+u)
+//!   y_den  =  x^3 + 18 (1-u) x^2 - 216 u x - 432 (1+u)
+//! ```
+//!
+//! The same factors scale the denominators, and the hint carries an
+//! extra R^-1 so the outputs come out scaled by R^-1, i.e. ready to encode
+//! without leaving Montgomery form (see [`crate::Fp::from_mont_bytes_be`]).
 
-use crate::{encode_g2, Fp, Fp2, INFINITY};
+use crate::{encode_g2_scaled, Fp, Fp2, INFINITY};
 
-/// k_(1,0) = K10 (1 + u)
-const K10: Fp = Fp::from_hex("5c759507e8e333ebb5b7a9a47d7ed8532c52d39fd3a042a88b58423c50ae15d5c2638e343d9c71c6238aaaaaaaa97d6");
-/// k_(1,1) = K11 u
-const K11: Fp = Fp::from_hex("11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71a");
-/// k_(1,2).c0
-const K12_0: Fp = Fp::from_hex("11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71e");
-/// k_(1,2).c1
-const K12_1: Fp = Fp::from_hex("8ab05f8bdd54cde190937e76bc3e447cc27c3d6fbd7063fcd104635a790520c0a395554e5c6aaaa9354ffffffffe38d");
-/// k_(1,3) = K13
-const K13: Fp = Fp::from_hex("171d6541fa38ccfaed6dea691f5fb614cb14b4e7f4e810aa22d6108f142b85757098e38d0f671c7188e2aaaaaaaa5ed1");
-/// k_(2,0) = K20 u (k_(2,1) = 12 (1 - u))
-const K20: Fp = Fp::from_hex("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaa63");
-/// k_(3,0) = K30 (1 + u)
-const K30: Fp = Fp::from_hex("1530477c7ab4113b59a4c18b076d11930f7da5d4a07f649bf54439d87d27e500fc8c25ebf8c92f6812cfc71c71c6d706");
-/// k_(3,1) = K31 u
-const K31: Fp = Fp::from_hex("5c759507e8e333ebb5b7a9a47d7ed8532c52d39fd3a042a88b58423c50ae15d5c2638e343d9c71c6238aaaaaaaa97be");
-/// k_(3,2).c0
-const K32_0: Fp = Fp::from_hex("11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71c");
-/// k_(3,2).c1
-const K32_1: Fp = Fp::from_hex("8ab05f8bdd54cde190937e76bc3e447cc27c3d6fbd7063fcd104635a790520c0a395554e5c6aaaa9354ffffffffe38f");
-/// k_(3,3) = K33
-const K33: Fp = Fp::from_hex("124c9ad43b6cf79bfbf7043de3811ad0761b0f37a1e26286b0e977c69aa274524e79097a56dc4bd9e1b371c71c718b10");
-/// k_(4,0) = K40 (1 + u)
-const K40: Fp = Fp::from_hex("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffa8fb");
-/// k_(4,1) = K41 u (k_(4,2) = 18 (1 - u))
-const K41: Fp = Fp::from_hex("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffa9d3");
-
-const K12: Fp2 = Fp2 {
-    c0: K12_0,
-    c1: K12_1,
-};
-const K32: Fp2 = Fp2 {
-    c0: K32_0,
-    c1: K32_1,
-};
-
-/// n * c(1 - u) * (a + bu) / c = n((a + b) + (b - a)u) for small n, via additions.
-fn mul_1mu_small(a: &Fp2, n: u32) -> Fp2 {
-    let s = a.c0.add(&a.c1);
-    let d = a.c1.sub(&a.c0);
-    // MSB-first double-and-add.
-    let times = |v: Fp| {
-        let mut acc = Fp::ZERO;
-        for bit in (0..32 - n.leading_zeros()).rev() {
-            acc = acc.add(&acc);
-            if (n >> bit) & 1 == 1 {
-                acc = acc.add(&v);
-            }
-        }
-        acc
-    };
-    Fp2 {
-        c0: times(s),
-        c1: times(d),
-    }
-}
-
-/// Adds `c(1 + u)` to `a`.
-fn add_1u(a: &Fp2, c: &Fp) -> Fp2 {
-    Fp2 {
-        c0: a.c0.add(c),
-        c1: a.c1.add(c),
-    }
-}
-
-/// `(x_num, x_den, y_num, y_den)` at x' (21 Fp multiplications).
+/// `(9 x_num, 9 x_den, 27 y_num, 27 y_den)` at x': each coordinate is one
+/// small-integer linear combination of x, x^2, x^3 (see the module docs).
 pub fn eval(x: &Fp2) -> (Fp2, Fp2, Fp2, Fp2) {
     let x2 = x.square();
     let x3 = x2.mul(x);
-    let xnum = add_1u(
-        &x.mul_fp_u(&K11).add(&x2.mul(&K12)).add(&x3.mul_fp(&K13)),
-        &K10,
-    );
-    let mut xden = x2.add(&mul_1mu_small(x, 12));
-    xden.c1 = xden.c1.add(&K20);
-    let ynum = add_1u(
-        &x.mul_fp_u(&K31).add(&x2.mul(&K32)).add(&x3.mul_fp(&K33)),
-        &K30,
-    );
-    let yden = add_1u(
-        &x3.add(&mul_1mu_small(&x2, 18)).add(&x.mul_fp_u(&K41)),
-        &K40,
-    );
+    let (a0, a1, b0, b1, c0, c1) = (&x.c0, &x.c1, &x2.c0, &x2.c1, &x3.c0, &x3.c1);
+    let one = &Fp::ONE;
+    // (1-u) v = (v0 + v1) + (v1 - v0) u, u v = -v1 + v0 u.
+    let xnum = Fp2 {
+        c0: Fp::lincomb([(c0, 1), (b0, 12), (b1, 12), (a1, 24), (one, 304)]),
+        c1: Fp::lincomb([(c1, 1), (b1, 12), (b0, -12), (a0, -24), (one, 304)]),
+    };
+    let xden = Fp2 {
+        c0: Fp::lincomb([(b0, 9), (a0, 108), (a1, 108)]),
+        c1: Fp::lincomb([(b1, 9), (a1, 108), (a0, -108), (one, -648)]),
+    };
+    let ynum = Fp2 {
+        c0: Fp::lincomb([(c0, -1), (b0, -18), (b1, -18), (a1, -264), (one, 752)]),
+        c1: Fp::lincomb([(c1, -1), (b1, -18), (b0, 18), (a0, 264), (one, 752)]),
+    };
+    let yden = Fp2 {
+        c0: Fp::lincomb([(c0, 27), (b0, 486), (b1, 486), (a1, 5832), (one, -11664)]),
+        c1: Fp::lincomb([(c1, 27), (b1, 486), (b0, -486), (a0, -5832), (one, -11664)]),
+    };
     (xnum, xden, ynum, yden)
 }
 
-/// Maps the E2' point (x', y') to E2 given `inv = inv0(x_den * y_den)`,
-/// returning BE Zcash uncompressed bytes (infinity if the denominator is 0),
+/// Maps the E2' point (x', y') to E2 given the hint
+/// `inv = inv0(R * 9 x_den * 27 y_den)` (R = 2^406, the Montgomery radix),
+/// returning BE Zcash uncompressed bytes (infinity if a denominator is 0),
 /// or `None` if the hint is wrong.
+///
+/// With d1 = 9 x_den, d2 = 27 y_den and a = d2 inv = 1/(R d1):
+/// `d1 a == R^-1` checks the hint (iff d1 d2 != 0), `9 x_num * a = x/R` and
+/// `y' * 27 y_num * (d1 inv) = y/R`, the R^-1-scaled outputs.
 pub fn verify(x: &Fp2, y: &Fp2, inv: &Fp2) -> Option<[u8; 192]> {
-    let (xnum, xden, ynum, yden) = eval(x);
-    let d = xden.mul(&yden);
-    if d.is_zero() {
-        return if inv.is_zero() { Some(INFINITY) } else { None };
+    let (xnum, d1, ynum, d2) = eval(x);
+    let a = d2.mul(inv);
+    if d1.mul(&a) != Fp2::R_INV {
+        // d1 a = d1 d2 inv is 0 when a denominator is 0; otherwise the hint
+        // is not the inverse.
+        return if (d1.is_zero() || d2.is_zero()) && inv.is_zero() {
+            Some(INFINITY)
+        } else {
+            None
+        };
     }
-    if d.mul(inv) != Fp2::ONE {
-        return None;
-    }
-    // 1/x_den = y_den * inv, 1/y_den = x_den * inv.
-    let xo = xnum.mul(&yden.mul(inv));
-    let yo = y.mul(&ynum).mul(&xden.mul(inv));
-    Some(encode_g2(&xo, &yo))
+    let xo = xnum.mul(&a);
+    let yo = y.mul(&ynum).mul(&d1.mul(inv));
+    Some(encode_g2_scaled(&xo, &yo))
 }
 
-/// Compute mode: `inv0(x_den * y_den)` at x'.
+/// Compute mode: the hint `inv0(R * 9 x_den * 27 y_den)` at x'.
 #[cfg(feature = "std")]
 pub fn compute_hint(x: &Fp2) -> Fp2 {
-    let (_, xden, _, yden) = eval(x);
-    xden.mul(&yden).invert()
+    let (_, d1, _, d2) = eval(x);
+    d1.mul(&d2).mul_fp(&Fp::R).invert()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::{rngs::StdRng, RngCore, SeedableRng};
+
+    /// RFC 9380 E.3 constants verbatim (k_(i,j) = c0 + c1 u).
+    fn k(c0: &str, c1: &str) -> Fp2 {
+        let f = |s: &str| {
+            if s == "0" {
+                Fp::ZERO
+            } else {
+                Fp::from_hex(s)
+            }
+        };
+        Fp2 {
+            c0: f(c0),
+            c1: f(c1),
+        }
+    }
+
+    fn poly(cs: &[Fp2], x: &Fp2) -> Fp2 {
+        cs.iter().rev().fold(Fp2::ZERO, |acc, c| acc.mul(x).add(c))
+    }
+
+    #[test]
+    fn eval_matches_rfc_constants() {
+        let xnum = [
+            k("5c759507e8e333ebb5b7a9a47d7ed8532c52d39fd3a042a88b58423c50ae15d5c2638e343d9c71c6238aaaaaaaa97d6", "5c759507e8e333ebb5b7a9a47d7ed8532c52d39fd3a042a88b58423c50ae15d5c2638e343d9c71c6238aaaaaaaa97d6"),
+            k("0", "11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71a"),
+            k("11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71e", "8ab05f8bdd54cde190937e76bc3e447cc27c3d6fbd7063fcd104635a790520c0a395554e5c6aaaa9354ffffffffe38d"),
+            k("171d6541fa38ccfaed6dea691f5fb614cb14b4e7f4e810aa22d6108f142b85757098e38d0f671c7188e2aaaaaaaa5ed1", "0"),
+        ];
+        let xden = [
+            k("0", "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaa63"),
+            k("c", "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaa9f"),
+            Fp2::ONE,
+        ];
+        let ynum = [
+            k("1530477c7ab4113b59a4c18b076d11930f7da5d4a07f649bf54439d87d27e500fc8c25ebf8c92f6812cfc71c71c6d706", "1530477c7ab4113b59a4c18b076d11930f7da5d4a07f649bf54439d87d27e500fc8c25ebf8c92f6812cfc71c71c6d706"),
+            k("0", "5c759507e8e333ebb5b7a9a47d7ed8532c52d39fd3a042a88b58423c50ae15d5c2638e343d9c71c6238aaaaaaaa97be"),
+            k("11560bf17baa99bc32126fced787c88f984f87adf7ae0c7f9a208c6b4f20a4181472aaa9cb8d555526a9ffffffffc71c", "8ab05f8bdd54cde190937e76bc3e447cc27c3d6fbd7063fcd104635a790520c0a395554e5c6aaaa9354ffffffffe38f"),
+            k("124c9ad43b6cf79bfbf7043de3811ad0761b0f37a1e26286b0e977c69aa274524e79097a56dc4bd9e1b371c71c718b10", "0"),
+        ];
+        let yden = [
+            k("1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffa8fb", "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffa8fb"),
+            k("0", "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffa9d3"),
+            k("12", "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaa99"),
+            Fp2::ONE,
+        ];
+        let mut rng = StdRng::seed_from_u64(20);
+        for _ in 0..50 {
+            let mut b = [0u8; 64];
+            rng.fill_bytes(&mut b);
+            let c0 = Fp::from_u512_be(&b);
+            rng.fill_bytes(&mut b);
+            let x = Fp2 {
+                c0,
+                c1: Fp::from_u512_be(&b),
+            };
+            let (n1, d1, n2, d2) = eval(&x);
+            assert_eq!(n1, poly(&xnum, &x).mul_small(9));
+            assert_eq!(d1, poly(&xden, &x).mul_small(9));
+            assert_eq!(n2, poly(&ynum, &x).mul_small(27));
+            assert_eq!(d2, poly(&yden, &x).mul_small(27));
+        }
+    }
 }

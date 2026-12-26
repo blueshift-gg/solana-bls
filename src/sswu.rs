@@ -62,11 +62,10 @@ pub fn x1(tv1: &Fp2) -> Fp2 {
     }
 }
 
-/// `(t, t^2, t^2 + t)` with `t = Z u^2`, so `t^2 + t = Z^2 u^4 + Z u^2`.
-fn t_and_den(u: &Fp2) -> (Fp2, Fp2, Fp2) {
+/// `(t, t^2 + t)` with `t = Z u^2`, so `t^2 + t = Z^2 u^4 + Z u^2`.
+fn t_and_den(u: &Fp2) -> (Fp2, Fp2) {
     let t = mul_by_z(&u.square());
-    let t2 = t.square();
-    (t, t2, t2.add(&t))
+    (t, t.square().add(&t))
 }
 
 /// Checks the hints and returns the E2' point `(x, y)`, or `None`.
@@ -77,7 +76,7 @@ fn t_and_den(u: &Fp2) -> (Fp2, Fp2, Fp2) {
 /// g(x1) = 0). In the exceptional case (u = 0) the RFC guarantees g(x1) is
 /// square, so only x1 is accepted.
 pub fn verify(u: &Fp2, y: &Fp2, inv: &Fp2) -> Option<(Fp2, Fp2)> {
-    let (t, t2, den) = t_and_den(u);
+    let (t, den) = t_and_den(u);
     let exceptional = den.is_zero();
     if exceptional {
         if !inv.is_zero() {
@@ -87,14 +86,19 @@ pub fn verify(u: &Fp2, y: &Fp2, inv: &Fp2) -> Option<(Fp2, Fp2)> {
         return None;
     }
     let x1 = x1(inv);
-    let gx1 = g(&x1);
     let yy = y.square();
-    let x = if yy == gx1 {
+    let x = if yy == g(&x1) {
         x1
-    } else if !exceptional && yy == gx1.mul(&t2.mul(&t)) {
-        t.mul(&x1)
     } else {
-        return None;
+        if exceptional {
+            return None;
+        }
+        // x2 = t x1, with g(x2) = t^3 g(x1).
+        let x2 = t.mul(&x1);
+        if yy != g(&x2) {
+            return None;
+        }
+        x2
     };
     // sgn0(-0) = sgn0(0), so y = 0 is accepted regardless of sgn0(u).
     if !y.is_zero() && y.sgn0() != u.sgn0() {
@@ -106,7 +110,7 @@ pub fn verify(u: &Fp2, y: &Fp2, inv: &Fp2) -> Option<(Fp2, Fp2)> {
 /// Compute mode: `(x, y, inv_sswu)` per RFC 9380 §6.6.2.
 #[cfg(feature = "std")]
 pub fn compute(u: &Fp2) -> (Fp2, Fp2, Fp2) {
-    let (t, _, den) = t_and_den(u);
+    let (t, den) = t_and_den(u);
     let inv = den.invert();
     let x1 = x1(&inv);
     let (x, y) = match g(&x1).sqrt() {

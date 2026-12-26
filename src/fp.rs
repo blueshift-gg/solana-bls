@@ -18,6 +18,19 @@ const N: usize = 14;
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Fp(pub(crate) [u64; N]);
 
+/// Runs `$body` with `$i` bound to the constants 0..14.
+macro_rules! unroll14 {
+    ($i:ident, $body:block) => {
+        unroll14!(@ $i, $body, 0 1 2 3 4 5 6 7 8 9 10 11 12 13)
+    };
+    (@ $i:ident, $body:block, $($n:literal)*) => {
+        $({
+            const $i: usize = $n;
+            $body
+        })*
+    };
+}
+
 /// a >= p, for normalized limbs.
 #[inline(always)]
 fn geq_p(a: &[u64; N]) -> bool {
@@ -221,6 +234,20 @@ impl Fp {
         one
     }));
 
+    /// R = 2^406 mod p, the Montgomery radix, as a field element.
+    pub const R: Fp = Fp(R2);
+    /// R^-1 mod p (its Montgomery representative is 1).
+    pub const R_INV: Fp = Fp({
+        let mut one = [0u64; N];
+        one[0] = 1;
+        one
+    });
+
+    /// The element `v` (compile time).
+    pub const fn from_u64(v: u64) -> Fp {
+        Fp(mont_mul_const(&limbs_from_u64s(&[v, 0, 0, 0, 0, 0]), &R2))
+    }
+
     /// The canonical element with big-endian hex digits `s` (compile time).
     pub const fn from_hex(s: &str) -> Fp {
         let s = s.as_bytes();
@@ -303,6 +330,51 @@ impl Fp {
 
     pub fn is_zero(&self) -> bool {
         self.0 == [0; N]
+    }
+
+    /// `self * k` for a small integer `k < 2^20`, without a Montgomery
+    /// multiplication.
+    pub fn mul_small(&self, k: u64) -> Fp {
+        debug_assert!(k < 1 << 20);
+        Fp::lincomb([(self, k as i64)])
+    }
+
+    /// `sum k_i v_i` for small signed `|k_i|` with `sum |k_i| < 2^20`: one
+    /// pass of limb products, then a single reduction (offset by a multiple
+    /// of p to make it non-negative, one quotient estimate from the top
+    /// limbs, at most three final subtractions).
+    #[inline(always)]
+    pub(crate) fn lincomb<const K: usize>(terms: [(&Fp, i64); K]) -> Fp {
+        let b: i64 = terms.iter().map(|(_, k)| k.abs()).sum();
+        debug_assert!(b < 1 << 20);
+        // value + b p in [0, 2 b p): |limb sums| < 2^50, and after carrying
+        // the value < 2^402 fits the limbs. Unrolled so that constant
+        // coefficients become immediates.
+        let mut t = [0u64; N];
+        let mut c = 0i64;
+        unroll14!(I, {
+            let mut v = b * P[I] as i64 + c;
+            for (x, k) in terms.iter() {
+                v += k * x.0[I] as i64;
+            }
+            t[I] = v as u64 & M;
+            c = v >> W;
+        });
+        debug_assert_eq!(c, 0);
+        // q <= v / p, short by at most 2 (top 53 bits over p's top 33 bits,
+        // rounded up).
+        let q = ((t[N - 1] << W) | t[N - 2]) / ((P[N - 1] << W) + P[N - 2] + 1);
+        let mut c = 0i64;
+        unroll14!(I, {
+            let v = t[I] as i64 - (q * P[I]) as i64 + c;
+            t[I] = v as u64 & M;
+            c = v >> W;
+        });
+        debug_assert_eq!(c, 0);
+        while geq_p(&t) {
+            sub_p_in_place(&mut t);
+        }
+        Fp(t)
     }
 
     /// The canonical integer (out of Montgomery form), as 29-bit limbs.
@@ -576,6 +648,56 @@ mod tests {
             Fp::from_mont_bytes_be(&pm1).unwrap().to_mont_bytes_be(),
             pm1
         );
+    }
+
+    #[test]
+    fn mul_small_matches_bigint() {
+        let p = p();
+        let ks = [0u64, 1, 2, 9, 12, 27, 216, 264, 11664, (1 << 20) - 1];
+        for a in samples(15, 300) {
+            for k in ks.iter().copied().chain([a.0[0] & 0xfffff, a.0[1] & 0xfff]) {
+                let r = a.mul_small(k);
+                check_inv(&r);
+                assert_eq!(big(&r), big(&a) * k % &p, "k = {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn lincomb_matches_bigint() {
+        let p = p();
+        let s = samples(16, 200);
+        for w in s.windows(4) {
+            let ks = [
+                [1i64, -1, 0, 0],
+                [27, 486, -5832, -11664],
+                [-1, -18, 264, 752],
+                [-(1 << 18), (1 << 18) - 1, 1 << 17, -(1 << 17) + 1],
+            ];
+            for k in ks {
+                let r = Fp::lincomb([(&w[0], k[0]), (&w[1], k[1]), (&w[2], k[2]), (&w[3], k[3])]);
+                check_inv(&r);
+                let mut want = BigUint::from(0u8);
+                for (x, k) in w.iter().zip(k) {
+                    let kk = BigUint::from(k.unsigned_abs());
+                    want += if k < 0 {
+                        (&p - big(x)) * kk
+                    } else {
+                        big(x) * kk
+                    };
+                }
+                assert_eq!(big(&r), want % &p, "{k:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn small_constants() {
+        assert_eq!(Fp::from_u64(304), Fp::from_hex("130"));
+        assert_eq!(Fp::from_u64(1), Fp::ONE);
+        assert_eq!(Fp::R.mul(&Fp::R_INV), Fp::ONE);
+        let r = BigUint::from(1u8) << 406;
+        assert_eq!(big(&Fp::R), &r % p());
     }
 
     #[test]
