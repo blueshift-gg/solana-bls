@@ -324,7 +324,10 @@ mod tests {
             let x = BigUint::from_bytes_be(&b) % &p;
             assert_eq!(Fp::from_u512_be(&b).to_bytes_be(), to48(&x));
         }
-        assert_eq!(Fp::from_u512_be(&[0xff; 64]).to_bytes_be(), to48(&(((BigUint::from(1u8) << 512) - 1u8) % &p)));
+        assert_eq!(
+            Fp::from_u512_be(&[0xff; 64]).to_bytes_be(),
+            to48(&(((BigUint::from(1u8) << 512) - 1u8) % &p))
+        );
     }
 
     #[test]

@@ -8,19 +8,34 @@ pub struct Fp2 {
 }
 
 impl Fp2 {
-    pub const ZERO: Fp2 = Fp2 { c0: Fp::ZERO, c1: Fp::ZERO };
-    pub const ONE: Fp2 = Fp2 { c0: Fp::ONE, c1: Fp::ZERO };
+    pub const ZERO: Fp2 = Fp2 {
+        c0: Fp::ZERO,
+        c1: Fp::ZERO,
+    };
+    pub const ONE: Fp2 = Fp2 {
+        c0: Fp::ONE,
+        c1: Fp::ZERO,
+    };
 
     pub fn add(&self, o: &Fp2) -> Fp2 {
-        Fp2 { c0: self.c0.add(&o.c0), c1: self.c1.add(&o.c1) }
+        Fp2 {
+            c0: self.c0.add(&o.c0),
+            c1: self.c1.add(&o.c1),
+        }
     }
 
     pub fn sub(&self, o: &Fp2) -> Fp2 {
-        Fp2 { c0: self.c0.sub(&o.c0), c1: self.c1.sub(&o.c1) }
+        Fp2 {
+            c0: self.c0.sub(&o.c0),
+            c1: self.c1.sub(&o.c1),
+        }
     }
 
     pub fn neg(&self) -> Fp2 {
-        Fp2 { c0: self.c0.neg(), c1: self.c1.neg() }
+        Fp2 {
+            c0: self.c0.neg(),
+            c1: self.c1.neg(),
+        }
     }
 
     /// Karatsuba with u^2 = -1.
@@ -28,7 +43,10 @@ impl Fp2 {
         let aa = self.c0.mul(&o.c0);
         let bb = self.c1.mul(&o.c1);
         let cross = self.c0.add(&self.c1).mul(&o.c0.add(&o.c1));
-        Fp2 { c0: aa.sub(&bb), c1: cross.sub(&aa).sub(&bb) }
+        Fp2 {
+            c0: aa.sub(&bb),
+            c1: cross.sub(&aa).sub(&bb),
+        }
     }
 
     /// (a+b)(a-b) + 2ab*u.
@@ -70,7 +88,10 @@ impl Fp2 {
     #[cfg(feature = "std")]
     pub fn invert(&self) -> Fp2 {
         let t = self.c0.square().add(&self.c1.square()).invert();
-        Fp2 { c0: self.c0.mul(&t), c1: self.c1.mul(&t).neg() }
+        Fp2 {
+            c0: self.c0.mul(&t),
+            c1: self.c1.mul(&t).neg(),
+        }
     }
 
     /// Square root by the complex method. Compute mode only.
@@ -79,8 +100,14 @@ impl Fp2 {
         let (a0, a1) = (self.c0, self.c1);
         if a1.is_zero() {
             return match a0.sqrt() {
-                Some(s) => Some(Fp2 { c0: s, c1: Fp::ZERO }),
-                None => a0.neg().sqrt().map(|s| Fp2 { c0: Fp::ZERO, c1: s }),
+                Some(s) => Some(Fp2 {
+                    c0: s,
+                    c1: Fp::ZERO,
+                }),
+                None => a0.neg().sqrt().map(|s| Fp2 {
+                    c0: Fp::ZERO,
+                    c1: s,
+                }),
             };
         }
         let alpha = a0.square().add(&a1.square()).sqrt()?;
@@ -119,12 +146,18 @@ mod tests {
         rng.fill_bytes(&mut b);
         let c0 = Fp::from_u512_be(&b);
         rng.fill_bytes(&mut b);
-        Fp2 { c0, c1: Fp::from_u512_be(&b) }
+        Fp2 {
+            c0,
+            c1: Fp::from_u512_be(&b),
+        }
     }
 
     #[test]
     fn u_squared_is_minus_one() {
-        let u = Fp2 { c0: Fp::ZERO, c1: Fp::ONE };
+        let u = Fp2 {
+            c0: Fp::ZERO,
+            c1: Fp::ONE,
+        };
         assert_eq!(u.square(), Fp2::ONE.neg());
         assert_eq!(u.mul(&u), Fp2::ONE.neg());
     }
@@ -176,16 +209,31 @@ mod tests {
         // pure-imaginary and pure-real edge cases
         let m1 = Fp2::ONE.neg();
         assert_eq!(m1.sqrt().unwrap().square(), m1);
-        let two = Fp2 { c0: small(2), c1: Fp::ZERO };
+        let two = Fp2 {
+            c0: small(2),
+            c1: Fp::ZERO,
+        };
         assert_eq!(two.sqrt().map(|r| r.square()).unwrap_or(two), two);
         assert_eq!(Fp2::ZERO.sqrt().unwrap(), Fp2::ZERO);
     }
 
     #[test]
     fn sgn0_vectors() {
-        assert!(Fp2 { c0: Fp::ZERO, c1: Fp::ONE }.sgn0());
-        assert!(!Fp2 { c0: small(2), c1: Fp::ONE }.sgn0());
-        assert!(Fp2 { c0: Fp::ONE, c1: Fp::ZERO }.sgn0());
+        assert!(Fp2 {
+            c0: Fp::ZERO,
+            c1: Fp::ONE
+        }
+        .sgn0());
+        assert!(!Fp2 {
+            c0: small(2),
+            c1: Fp::ONE
+        }
+        .sgn0());
+        assert!(Fp2 {
+            c0: Fp::ONE,
+            c1: Fp::ZERO
+        }
+        .sgn0());
         assert!(!Fp2::ZERO.sgn0());
     }
 }

@@ -6,8 +6,11 @@ license.workspace = true
 
 [features]
 default = []
-std = []
+std = ["dep:sha2"]
 
 [dev-dependencies]
 num-bigint = "0.4"
 rand = "0.8"
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false, optional = true }
