@@ -58,6 +58,30 @@ impl Fp2 {
         }
     }
 
+    /// Multiply by a base-field element (2 Fp multiplications).
+    pub fn mul_fp(&self, c: &Fp) -> Fp2 {
+        Fp2 {
+            c0: self.c0.mul(c),
+            c1: self.c1.mul(c),
+        }
+    }
+
+    /// Multiply by `c * u` (2 Fp multiplications).
+    pub fn mul_fp_u(&self, c: &Fp) -> Fp2 {
+        Fp2 {
+            c0: self.c1.mul(c).neg(),
+            c1: self.c0.mul(c),
+        }
+    }
+
+    /// Frobenius endomorphism: `c0 - c1 u`.
+    pub fn conjugate(&self) -> Fp2 {
+        Fp2 {
+            c0: self.c0,
+            c1: self.c1.neg(),
+        }
+    }
+
     pub fn is_zero(&self) -> bool {
         self.c0.is_zero() && self.c1.is_zero()
     }
@@ -173,6 +197,27 @@ mod tests {
             assert_eq!(a.sub(&b).add(&b), a);
             assert_eq!(a.add(&a.neg()), Fp2::ZERO);
             assert_eq!(a.mul(&Fp2::ONE), a);
+        }
+    }
+
+    #[test]
+    fn const_mul_helpers() {
+        let mut rng = StdRng::seed_from_u64(9);
+        for _ in 0..50 {
+            let (a, c) = (rand_fp2(&mut rng), rand_fp2(&mut rng).c0);
+            let re = Fp2 {
+                c0: c,
+                c1: Fp::ZERO,
+            };
+            let im = Fp2 {
+                c0: Fp::ZERO,
+                c1: c,
+            };
+            assert_eq!(a.mul_fp(&c), a.mul(&re));
+            assert_eq!(a.mul_fp_u(&c), a.mul(&im));
+            let b = rand_fp2(&mut rng);
+            assert_eq!(a.mul(&b).conjugate(), a.conjugate().mul(&b.conjugate()));
+            assert_eq!(a.conjugate().conjugate(), a);
         }
     }
 
