@@ -79,14 +79,22 @@ pub fn psi2(p: &[u8; 192]) -> Option<[u8; 192]> {
 
 /// [x]P with x = -ABS_X: MSB-first double-and-add (63 doublings, 5 additions).
 pub fn mul_by_x<A: G2Add>(p: &[u8; 192]) -> Option<[u8; 192]> {
-    let mut acc = *p;
+    // Ping-pong between two buffers, writing each sum in place.
+    let (mut b0, mut b1) = (*p, [0u8; 192]);
+    let (mut acc, mut tmp) = (&mut b0, &mut b1);
     for bit in (0..63).rev() {
-        acc = A::add(&acc, &acc)?;
+        if !A::add_into(acc, acc, tmp) {
+            return None;
+        }
+        core::mem::swap(&mut acc, &mut tmp);
         if (ABS_X >> bit) & 1 == 1 {
-            acc = A::add(&acc, p)?;
+            if !A::add_into(acc, p, tmp) {
+                return None;
+            }
+            core::mem::swap(&mut acc, &mut tmp);
         }
     }
-    Some(neg(&acc))
+    Some(neg(acc))
 }
 
 /// h_eff * P: psi^2(2P) + [x]([x]P + psi(P)) - ([x]P + psi(P)) - P.

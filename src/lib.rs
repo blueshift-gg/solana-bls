@@ -24,6 +24,19 @@ use xmd::{hash_to_field_fp2, Sha256};
 /// (BLS12-381 G2 BE, ADD); offchain [`compute::AffineAdd`].
 pub trait G2Add {
     fn add(a: &[u8; 192], b: &[u8; 192]) -> Option<[u8; 192]>;
+
+    /// `*out = a + b`, `false` on failure (`out` is then unspecified). The
+    /// default forwards to [`add`](Self::add); implementations can write in
+    /// place to save the 192-byte copies of the hot cofactor loop.
+    fn add_into(a: &[u8; 192], b: &[u8; 192], out: &mut [u8; 192]) -> bool {
+        match Self::add(a, b) {
+            Some(r) => {
+                *out = r;
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// Hints for one `map_to_curve` call.
