@@ -94,10 +94,8 @@ impl Fp2 {
 
     /// RFC 9380 sgn0 for m = 2.
     pub fn sgn0(&self) -> bool {
-        let s0 = self.c0.sgn0();
-        let z0 = self.c0.is_zero();
-        let s1 = self.c1.sgn0();
-        s0 || (z0 && s1)
+        // Short-circuits: c1's parity (a conversion) only when c0 == 0.
+        self.c0.sgn0() || (self.c0.is_zero() && self.c1.sgn0())
     }
 
     /// Inverse via the norm; zero maps to zero. Compute mode only.

@@ -162,8 +162,6 @@ const R2: [u64; N] = [
     364836782, 271699214, 48075752, 153248547, 242101458, 292048298, 292611547, 143533489,
     456549273, 475230023, 220175548, 41465471, 514222635, 12,
 ];
-/// R^3 mod p (Montgomery form of R^2).
-const R3: [u64; N] = mont_mul_const(&R2, &R2);
 
 /// Signed REDC output (value in (-p, 2p), limb 13 signed) to `Fp`.
 #[inline(always)]
@@ -327,46 +325,46 @@ impl Fp {
 
     /// Reduce a 512-bit big-endian integer mod p (for hash_to_field, L = 64).
     pub fn from_u512_be(b: &[u8; 64]) -> Fp {
-        let mut lo = [0u8; 48];
-        lo.copy_from_slice(&b[16..]);
-        let lo = u64s_from_be(&lo);
-        let hi = [
-            u64::from_be_bytes(b[8..16].try_into().unwrap()),
-            u64::from_be_bytes(b[0..8].try_into().unwrap()),
-            0,
-            0,
-            0,
-            0,
-        ];
-        // v = hi * 2^384 + lo. Split at 2^406 instead: v = h * R + l with
-        // l < R (14 limbs) and h < 2^106. Mont(v) = l*R2/R + h*R3/R, and both
-        // products are < p*R.
-        let all = {
-            let mut w = [0u64; 9];
-            w[..6].copy_from_slice(&lo);
-            w[6] = hi[0];
-            w[7] = hi[1];
-            w
-        };
-        let mut l = [0u64; N];
-        let mut h = [0u64; N];
-        for i in 0..18 {
-            let bit = i * W as usize;
-            let (w, s) = (bit / 64, bit % 64);
-            let mut v = all[w] >> s;
-            if s + W as usize > 64 {
-                v |= all[w + 1] << (64 - s);
-            }
-            let v = v & M;
-            if i < N {
-                l[i] = v;
-            } else {
-                h[i - N] = v;
-            }
+        let mut w = [0u64; 9];
+        for (i, v) in w.iter_mut().take(8).enumerate() {
+            *v = u64::from_be_bytes(b[56 - 8 * i..64 - 8 * i].try_into().unwrap());
         }
-        let a = Fp(reduce_once(mont_mul(&l, &R2)));
-        let b = Fp(reduce_once(mont_mul(&h, &R3)));
-        a.add(&b)
+        let mut v = [0u64; 18];
+        for (i, l) in v.iter_mut().enumerate() {
+            let bit = i * W as usize;
+            let (k, s) = (bit / 64, bit % 64);
+            let mut x = w[k] >> s;
+            if s + W as usize > 64 {
+                x |= w[k + 1] << (64 - s);
+            }
+            *l = x & M;
+        }
+        // Output <= 2p.
+        let r = reduce_once(gen::mont_from_u512(&v));
+        Fp(reduce_once(r))
+    }
+
+    /// Parses the canonical big-endian encoding of the Montgomery
+    /// representative `x * R mod p` (as written by
+    /// [`to_mont_bytes_be`](Self::to_mont_bytes_be)) without a multiplication;
+    /// `None` if >= p. A bijection on canonical encodings, like
+    /// [`from_bytes_be`](Self::from_bytes_be).
+    ///
+    /// Equivalently: for canonical bytes of `v`, returns `v * R^-1`. Linear
+    /// maps (sums, products with true constants) commute with that scaling,
+    /// which lets cofactor clearing work on syscall outputs without leaving
+    /// and re-entering Montgomery form.
+    pub fn from_mont_bytes_be(b: &[u8; 48]) -> Option<Fp> {
+        let l = limbs_from_u64s(&u64s_from_be(b));
+        if geq_p(&l) {
+            return None;
+        }
+        Some(Fp(l))
+    }
+
+    /// Canonical big-endian bytes of `self * R mod p` (no multiplication).
+    pub fn to_mont_bytes_be(&self) -> [u8; 48] {
+        be_from_u64s(&u64s_from_limbs(&self.0))
     }
 
     /// RFC 9380 sgn0 for m = 1: parity of the canonical integer.
@@ -555,6 +553,29 @@ mod tests {
         assert_eq!(a.to_bytes_be(), to48(&b));
         assert_eq!(Fp::from_hex("1"), Fp::ONE);
         assert_eq!(Fp::from_hex("0"), Fp::ZERO);
+    }
+
+    #[test]
+    fn mont_bytes_match_bigint() {
+        let p = p();
+        let r = BigUint::from(1u8) << 406;
+        for a in samples(14, 500) {
+            let m = a.to_mont_bytes_be();
+            assert_eq!(BigUint::from_bytes_be(&m), big(&a) * &r % &p);
+            assert_eq!(Fp::from_mont_bytes_be(&m), Some(a));
+            // v -> v R^-1 on canonical bytes.
+            let v = a.to_bytes_be();
+            let s = Fp::from_mont_bytes_be(&v).unwrap();
+            check_inv(&s);
+            assert_eq!(big(&s) * &r % &p, big(&a));
+        }
+        assert!(Fp::from_mont_bytes_be(&to48(&p)).is_none());
+        assert!(Fp::from_mont_bytes_be(&[0xff; 48]).is_none());
+        let pm1 = to48(&(&p - 1u8));
+        assert_eq!(
+            Fp::from_mont_bytes_be(&pm1).unwrap().to_mont_bytes_be(),
+            pm1
+        );
     }
 
     #[test]

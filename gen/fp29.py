@@ -79,6 +79,19 @@ def emit(name, doc, sig, prod, pre=""):
     return "\n".join(out)
 
 
+R = 1 << (W * N)
+R2L = [((R * R % P) >> (W * i)) & MASK for i in range(N)]
+R3L = [((R * R * R % P) >> (W * i)) & MASK for i in range(N)]
+
+
+def from_u512_prod(i):
+    """v = l + h R (l: limbs 0..13, h: limbs 14..17); columns of l R2 + h R3
+    with the constants as immediates."""
+    t = [f"ld(v, {j}) * {R2L[i - j]}" for j in range(max(0, i - N + 1), min(i, N - 1) + 1) if R2L[i - j]]
+    t += [f"ld(v, {N + j}) * {R3L[i - j]}" for j in range(max(0, i - N + 1), min(i, 3) + 1) if R3L[i - j]]
+    return t
+
+
 def emit_prod(name, doc, sig, prod):
     out = [f"/// {doc}", "#[inline(never)]", f"pub(crate) fn {name}{sig} -> [u64; {2 * N - 1}] {{"]
     if prod is not None:
@@ -170,5 +183,7 @@ print(emit_redc_wide("redc_diff", "i64", "REDC of t0 - t1 (product columns of no
 print()
 print(emit_redc_wide("redc_cross", "u64", "REDC of t2 - t0 - t1 where t2 = (a0 + a1)(b0 + b1): the Karatsuba cross term, columnwise non-negative and < 28 * 2^58; result < 2p normalized.",
                      f"t0: &{W27}, t1: &{W27}, t2: &{W27}", lambda i: f"(ld(t2, {i}) - ld(t0, {i}) - ld(t1, {i}))"))
+print()
+print(emit("mont_from_u512", "Montgomery form of a 522-bit v (18 limbs) < 2^512: (l R2 + h R3) R^-1 with v = l + h R. Columns < 32 * 2^58; result <= 2p.", "(v: &[u64; 18])", from_u512_prod))
 print()
 print(emit("mont_redc", "a * R^-1 mod p (result < 2p): out of Montgomery form.", "(a: &[u64; 14])", redc_prod))

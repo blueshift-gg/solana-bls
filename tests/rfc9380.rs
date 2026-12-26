@@ -138,15 +138,21 @@ fn hints_roundtrip_bytes() {
         let h = compute_hints(&m, DST);
         let b = h.to_bytes();
         assert_eq!(b.len(), Hints::LEN);
-        assert_eq!(&b[..96], &h.maps[0].y.to_bytes_be());
-        assert_eq!(&b[96..192], &h.maps[0].inv_sswu.to_bytes_be());
-        assert_eq!(&b[192..288], &h.maps[0].inv_iso.to_bytes_be());
-        assert_eq!(&b[288..384], &h.maps[1].y.to_bytes_be());
+        // Montgomery representatives, c0 || c1.
+        let mont = |v: &Fp2| [v.c0.to_mont_bytes_be(), v.c1.to_mont_bytes_be()].concat();
+        assert_eq!(&b[..96], &mont(&h.maps[0].y)[..]);
+        assert_eq!(&b[96..192], &mont(&h.maps[0].inv_sswu)[..]);
+        assert_eq!(&b[192..288], &mont(&h.maps[0].inv_iso)[..]);
+        assert_eq!(&b[288..384], &mont(&h.maps[1].y)[..]);
+        assert_eq!(&b[480..576], &mont(&h.maps[1].inv_iso)[..]);
         let h2 = Hints::from_bytes(&b).unwrap();
         assert_eq!(h2.to_bytes(), b);
-        let mut bad = b;
-        bad[0] = 0xff;
-        assert!(Hints::from_bytes(&bad).is_none());
+        // Every element is checked canonical.
+        for off in (0..Hints::LEN).step_by(48) {
+            let mut bad = b;
+            bad[off] = 0xff;
+            assert!(Hints::from_bytes(&bad).is_none(), "element at {off}");
+        }
     }
 }
 

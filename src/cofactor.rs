@@ -2,7 +2,7 @@
 //! `h_eff P = [x^2 - x - 1]P + [x - 1]psi(P) + psi^2(2P)`, x = -0xd201000000010000,
 //! on BE Zcash uncompressed bytes with every group addition through [`G2Add`].
 
-use crate::{decode_g2, encode_g2, Fp, Fp2, G2Add, INFINITY};
+use crate::{decode_g2_scaled, encode_g2_scaled, Fp, Fp2, G2Add, INFINITY};
 
 /// |x| for BLS12-381 (x itself is negative).
 const ABS_X: u64 = 0xd201_0000_0001_0000;
@@ -55,22 +55,25 @@ pub fn neg(p: &[u8; 192]) -> [u8; 192] {
 }
 
 /// psi(x, y) = (conj(x) * PSI_X u, conj(y) * PSI_Y). `None` if malformed.
+///
+/// psi and psi^2 are linear in the coordinates, so they run on the
+/// R^-1-scaled values of [`decode_g2_scaled`] and need no conversions.
 pub fn psi(p: &[u8; 192]) -> Option<[u8; 192]> {
-    match decode_g2(p)? {
+    match decode_g2_scaled(p)? {
         None => Some(INFINITY),
         Some((x, y)) => {
             let x = x.conjugate().mul_fp_u(&PSI_X);
             let y = y.conjugate().mul(&PSI_Y);
-            Some(encode_g2(&x, &y))
+            Some(encode_g2_scaled(&x, &y))
         }
     }
 }
 
 /// psi^2(x, y) = (x * PSI2_X, -y). `None` if malformed.
 pub fn psi2(p: &[u8; 192]) -> Option<[u8; 192]> {
-    match decode_g2(p)? {
+    match decode_g2_scaled(p)? {
         None => Some(INFINITY),
-        Some((x, y)) => Some(encode_g2(&x.mul_fp(&PSI2_X), &y.neg())),
+        Some((x, y)) => Some(encode_g2_scaled(&x.mul_fp(&PSI2_X), &y.neg())),
     }
 }
 

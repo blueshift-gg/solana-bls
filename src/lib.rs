@@ -47,21 +47,32 @@ pub struct Hints {
 impl Hints {
     pub const LEN: usize = 576;
 
-    /// Map 0 then map 1, each `y || inv_sswu || inv_iso`, Fp2 as `c0 || c1`.
+    /// Map 0 then map 1, each `y || inv_sswu || inv_iso`, Fp2 as `c0 || c1`,
+    /// every Fp as the canonical big-endian Montgomery representative
+    /// ([`Fp::to_mont_bytes_be`]), so decoding needs no multiplication.
     pub fn to_bytes(&self) -> [u8; Self::LEN] {
         let mut o = [0u8; Self::LEN];
         for (i, m) in self.maps.iter().enumerate() {
             let b = 288 * i;
-            o[b..b + 96].copy_from_slice(&m.y.to_bytes_be());
-            o[b + 96..b + 192].copy_from_slice(&m.inv_sswu.to_bytes_be());
-            o[b + 192..b + 288].copy_from_slice(&m.inv_iso.to_bytes_be());
+            for (k, v) in [m.y, m.inv_sswu, m.inv_iso].iter().enumerate() {
+                let off = b + 96 * k;
+                o[off..off + 48].copy_from_slice(&v.c0.to_mont_bytes_be());
+                o[off + 48..off + 96].copy_from_slice(&v.c1.to_mont_bytes_be());
+            }
         }
         o
     }
 
-    /// `None` if any field element is non-canonical.
+    /// `None` if any field element is non-canonical (>= p): the encoding is
+    /// a bijection, so the hints stay uniquely determined.
     pub fn from_bytes(b: &[u8; Self::LEN]) -> Option<Hints> {
-        let f = |off: usize| Fp2::from_bytes_be(b[off..off + 96].try_into().unwrap());
+        let fp = |off: usize| Fp::from_mont_bytes_be(b[off..off + 48].try_into().unwrap());
+        let f = |off: usize| -> Option<Fp2> {
+            Some(Fp2 {
+                c0: fp(off)?,
+                c1: fp(off + 48)?,
+            })
+        };
         let m = |b: usize| -> Option<MapHints> {
             Some(MapHints {
                 y: f(b)?,
@@ -105,6 +116,17 @@ pub(crate) const INFINITY: [u8; 192] = {
     b
 };
 
+/// [`encode_g2`] for coordinates held scaled by R^-1 (see
+/// [`Fp::from_mont_bytes_be`]): no conversion out of Montgomery form.
+pub(crate) fn encode_g2_scaled(x: &Fp2, y: &Fp2) -> [u8; 192] {
+    let mut o = [0u8; 192];
+    o[..48].copy_from_slice(&x.c1.to_mont_bytes_be());
+    o[48..96].copy_from_slice(&x.c0.to_mont_bytes_be());
+    o[96..144].copy_from_slice(&y.c1.to_mont_bytes_be());
+    o[144..].copy_from_slice(&y.c0.to_mont_bytes_be());
+    o
+}
+
 pub(crate) fn encode_g2(x: &Fp2, y: &Fp2) -> [u8; 192] {
     let mut o = [0u8; 192];
     o[..48].copy_from_slice(&x.c1.to_bytes_be());
@@ -120,6 +142,16 @@ pub(crate) type Decoded = Option<(Fp2, Fp2)>;
 /// Parses the Zcash uncompressed encoding (flags and canonicity only, no
 /// on-curve check). Outer `None`: malformed.
 pub(crate) fn decode_g2(b: &[u8; 192]) -> Option<Decoded> {
+    decode_g2_with(b, Fp::from_bytes_be)
+}
+
+/// [`decode_g2`] returning coordinates scaled by R^-1
+/// ([`Fp::from_mont_bytes_be`]); pairs with [`encode_g2_scaled`].
+pub(crate) fn decode_g2_scaled(b: &[u8; 192]) -> Option<Decoded> {
+    decode_g2_with(b, Fp::from_mont_bytes_be)
+}
+
+fn decode_g2_with(b: &[u8; 192], parse: fn(&[u8; 48]) -> Option<Fp>) -> Option<Decoded> {
     // Compression (0x80) and sort (0x20) flags are invalid here.
     if b[0] & 0xa0 != 0 {
         return None;
@@ -131,7 +163,7 @@ pub(crate) fn decode_g2(b: &[u8; 192]) -> Option<Decoded> {
             None
         };
     }
-    let fp = |o: usize| Fp::from_bytes_be(b[o..o + 48].try_into().unwrap());
+    let fp = |o: usize| parse(b[o..o + 48].try_into().unwrap());
     let x = Fp2 {
         c0: fp(48)?,
         c1: fp(0)?,
