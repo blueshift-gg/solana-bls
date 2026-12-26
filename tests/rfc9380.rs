@@ -1,6 +1,6 @@
 #![cfg(feature = "std")]
-use pq_quorum_bls::xmd::{hash_to_field_fp2, Sha2};
-use pq_quorum_bls::Fp2;
+use afterglow_bls::xmd::{hash_to_field_fp2, Sha2};
+use afterglow_bls::Fp2;
 
 const DST: &[u8] = b"QUUX-V01-CS02-with-BLS12381G2_XMD:SHA-256_SSWU_RO_";
 
@@ -64,8 +64,8 @@ fn hash_to_field_rfc_vectors() {
     }
 }
 
-use pq_quorum_bls::compute::{compute_hints, hash_to_g2, AffineAdd};
-use pq_quorum_bls::{hash_to_g2_verify, sswu, Fp, Hints};
+use afterglow_bls::compute::{compute_hints, hash_to_g2, AffineAdd};
+use afterglow_bls::{hash_to_g2_verify, sswu, Fp, Hints};
 
 fn hex_bytes(s: &str) -> Vec<u8> {
     (0..s.len() / 2)

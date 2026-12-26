@@ -1,9 +1,9 @@
 #![cfg(feature = "std")]
 use bls12_381::hash_to_curve::{ExpandMsgXmd, HashToCurve};
 use bls12_381::{G2Affine, G2Projective};
-use pq_quorum_bls::compute::{compute_hints, hash_to_g2, AffineAdd};
-use pq_quorum_bls::xmd::Sha2;
-use pq_quorum_bls::{hash_to_g2_verify, G2Add};
+use afterglow_bls::compute::{compute_hints, hash_to_g2, AffineAdd};
+use afterglow_bls::xmd::Sha2;
+use afterglow_bls::{hash_to_g2_verify, G2Add};
 use rand::{rngs::StdRng, Rng, RngCore, SeedableRng};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
