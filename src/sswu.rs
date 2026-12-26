@@ -222,4 +222,37 @@ mod add_tests {
             }
         }
     }
+
+    /// P1 = P0 with y0 = y1 = 0 is a 2-torsion point and the sum is infinity
+    /// (slope 0). E2' has no such point over Fp2: #E2'(Fp2) = #E2(Fp2) =
+    /// p^2 + 1 - (t^2 - 2p) is odd (t = 1 + x_BLS, x_BLS = -0xd201000000010000),
+    /// so there is no rational 2-torsion. add_verify does not check the curve
+    /// equation, so the branch is exercised with off-curve (x, 0) inputs.
+    #[test]
+    fn add_verify_two_torsion_is_infinity() {
+        let mut rng = StdRng::seed_from_u64(31);
+        for _ in 0..10 {
+            let (x, _) = rand_point(&mut rng);
+            let p = (x, Fp2::ZERO);
+            assert_eq!(add_slope(&p, &p), Fp2::ZERO);
+            assert_eq!(add_verify(&p, &p, &Fp2::ZERO), Some(None));
+            assert_eq!(add_verify(&p, &p, &Fp2::ONE), None);
+        }
+    }
+
+    /// A zero slope is only valid for P1 = -P0; for a finite sum (distinct x,
+    /// or doubling with y != 0) it is rejected.
+    #[test]
+    fn add_verify_rejects_zero_slope_for_finite_sum() {
+        let mut rng = StdRng::seed_from_u64(32);
+        for _ in 0..10 {
+            let p = rand_point(&mut rng);
+            let q = rand_point(&mut rng);
+            assert_ne!(p.0, q.0);
+            for (a, b) in [(p, q), (q, p), (p, p)] {
+                assert!(!add_slope(&a, &b).is_zero());
+                assert_eq!(add_verify(&a, &b, &Fp2::ZERO), None);
+            }
+        }
+    }
 }

@@ -334,8 +334,9 @@ impl Fp {
 
     /// `self * k` for a small integer `k < 2^20`, without a Montgomery
     /// multiplication.
-    pub fn mul_small(&self, k: u64) -> Fp {
-        debug_assert!(k < 1 << 20);
+    #[cfg(test)]
+    pub(crate) fn mul_small(&self, k: u64) -> Fp {
+        assert!(k < 1 << 20);
         Fp::lincomb([(self, k as i64)])
     }
 
@@ -661,6 +662,13 @@ mod tests {
                 assert_eq!(big(&r), big(&a) * k % &p, "k = {k}");
             }
         }
+    }
+
+    /// The bound is a hard assert, not only a debug_assert.
+    #[test]
+    #[should_panic]
+    fn mul_small_rejects_large_k() {
+        Fp::ONE.mul_small(1 << 20);
     }
 
     #[test]

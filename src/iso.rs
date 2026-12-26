@@ -143,4 +143,33 @@ mod tests {
             assert_eq!(d2, poly(&yden, &x).mul_small(27));
         }
     }
+
+    /// x_den = (x + 6(1-u))^2, so x = -6(1-u) is the x-coordinate of the
+    /// isogeny's kernel: d1 = 0 and the image is the point at infinity. Only
+    /// the all-zero hint is accepted there. (The 3-isogeny's kernel is
+    /// Galois-stable, so x is in Fp2, but its y is not; the branch is
+    /// defensive for verify-mode inputs.)
+    #[cfg(feature = "std")]
+    #[test]
+    fn iso_zero_denominator_requires_zero_inv() {
+        let six = Fp::from_hex("6");
+        let x = Fp2 {
+            c0: six.neg(),
+            c1: six,
+        };
+        let (_, d1, _, _) = eval(&x);
+        assert!(d1.is_zero(), "x = -6(1-u) is a root of x_den");
+        // g'(x) is not a square in Fp2: the kernel points (x, +-y) are only
+        // defined over Fp4, so no E2' point over Fp2 reaches this branch.
+        // verify's infinity branch does not read y, so any y exercises it.
+        assert_eq!(crate::sswu::g(&x).sqrt(), None);
+        let y = Fp2 {
+            c0: Fp::from_hex("7"),
+            c1: Fp::from_hex("3"),
+        };
+        assert_eq!(compute_hint(&x), Fp2::ZERO);
+        assert_eq!(verify(&x, &y, &Fp2::ZERO), Some(INFINITY));
+        assert_eq!(verify(&x, &y, &Fp2::ONE), None);
+        assert_eq!(verify(&x, &y.neg(), &Fp2::ZERO), Some(INFINITY));
+    }
 }

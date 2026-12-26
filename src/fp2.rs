@@ -57,7 +57,8 @@ impl Fp2 {
     }
 
     /// `self * k` for a small integer `k < 2^20` (no multiplications).
-    pub fn mul_small(&self, k: u64) -> Fp2 {
+    #[cfg(test)]
+    pub(crate) fn mul_small(&self, k: u64) -> Fp2 {
         Fp2 {
             c0: self.c0.mul_small(k),
             c1: self.c1.mul_small(k),
@@ -289,6 +290,12 @@ mod tests {
             assert_eq!(a.mul(&b).conjugate(), a.conjugate().mul(&b.conjugate()));
             assert_eq!(a.conjugate().conjugate(), a);
         }
+    }
+
+    #[test]
+    #[should_panic]
+    fn mul_small_rejects_large_k() {
+        Fp2::ONE.mul_small(1 << 20);
     }
 
     #[test]
