@@ -83,5 +83,6 @@ fn g2_add_call_count() {
     assert_eq!(p, reference(msg, DST_POP));
     let n = ADDS.load(Ordering::Relaxed);
     println!("G2Add calls per hash_to_g2_verify: {n}");
-    assert_eq!(n, 142);
+    // 141 for clear_cofactor; Q0 + Q1 is added on E2' before the isogeny.
+    assert_eq!(n, 141);
 }

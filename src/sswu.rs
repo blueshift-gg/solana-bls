@@ -107,6 +107,48 @@ pub fn verify(u: &Fp2, y: &Fp2, inv: &Fp2) -> Option<(Fp2, Fp2)> {
     Some((x, *y))
 }
 
+/// Affine addition on E2' checked against the slope hint: `Some(None)` for
+/// the point at infinity, `None` if the slope is wrong.
+///
+/// The slope is uniquely determined: (y1 - y0)/(x1 - x0) for x0 != x1,
+/// (3 x0^2 + A')/(2 y0) for P0 = P1 with y0 != 0, and 0 when P1 = -P0 (the
+/// sum is infinity). `slope * (x1 - x0) == y1 - y0` with x1 != x0 fixes it.
+pub fn add_verify(p0: &(Fp2, Fp2), p1: &(Fp2, Fp2), slope: &Fp2) -> Option<Option<(Fp2, Fp2)>> {
+    let ((x0, y0), (x1, y1)) = (p0, p1);
+    let dx = x1.sub(x0);
+    if !dx.is_zero() {
+        if slope.mul(&dx) != y1.sub(y0) {
+            return None;
+        }
+    } else if y0 == y1 && !y0.is_zero() {
+        let xx = x0.square();
+        let num = xx.add(&xx).add(&xx).add(&A);
+        if slope.mul(&y0.add(y0)) != num {
+            return None;
+        }
+    } else {
+        // P1 = -P0.
+        return if slope.is_zero() { Some(None) } else { None };
+    }
+    let x2 = slope.square().sub(x0).sub(x1);
+    let y2 = slope.mul(&x0.sub(&x2)).sub(y0);
+    Some(Some((x2, y2)))
+}
+
+/// Compute mode: the slope hint for [`add_verify`].
+#[cfg(feature = "std")]
+pub fn add_slope(p0: &(Fp2, Fp2), p1: &(Fp2, Fp2)) -> Fp2 {
+    let ((x0, y0), (x1, y1)) = (p0, p1);
+    if x0 != x1 {
+        y1.sub(y0).mul(&x1.sub(x0).invert())
+    } else if y0 == y1 && !y0.is_zero() {
+        let xx = x0.square();
+        xx.add(&xx).add(&xx).add(&A).mul(&y0.add(y0).invert())
+    } else {
+        Fp2::ZERO
+    }
+}
+
 /// Compute mode: `(x, y, inv_sswu)` per RFC 9380 §6.6.2.
 #[cfg(feature = "std")]
 pub fn compute(u: &Fp2) -> (Fp2, Fp2, Fp2) {
@@ -125,4 +167,61 @@ pub fn compute(u: &Fp2) -> (Fp2, Fp2, Fp2) {
     };
     let y = if y.sgn0() != u.sgn0() { y.neg() } else { y };
     (x, y, inv)
+}
+
+#[cfg(all(test, feature = "std"))]
+mod add_tests {
+    use super::*;
+    use rand::{rngs::StdRng, RngCore, SeedableRng};
+
+    fn rand_point(rng: &mut StdRng) -> (Fp2, Fp2) {
+        let mut b = [0u8; 64];
+        rng.fill_bytes(&mut b);
+        let c0 = Fp::from_u512_be(&b);
+        rng.fill_bytes(&mut b);
+        let u = Fp2 {
+            c0,
+            c1: Fp::from_u512_be(&b),
+        };
+        let (x, y, _) = compute(&u);
+        (x, y)
+    }
+
+    /// Textbook affine addition on E2' with field inversions.
+    fn reference(p: &(Fp2, Fp2), q: &(Fp2, Fp2)) -> Option<(Fp2, Fp2)> {
+        let (x0, y0) = p;
+        let (x1, y1) = q;
+        let l = if x0 != x1 {
+            y1.sub(y0).mul(&x1.sub(x0).invert())
+        } else if y0 == y1 && !y0.is_zero() {
+            let xx = x0.square();
+            xx.add(&xx).add(&xx).add(&A).mul(&y0.add(y0).invert())
+        } else {
+            return None;
+        };
+        let x2 = l.square().sub(x0).sub(x1);
+        Some((x2, l.mul(&x0.sub(&x2)).sub(y0)))
+    }
+
+    #[test]
+    fn add_matches_reference() {
+        let mut rng = StdRng::seed_from_u64(30);
+        for _ in 0..30 {
+            let p = rand_point(&mut rng);
+            let q = rand_point(&mut rng);
+            let neg = (p.0, p.1.neg());
+            for (a, b) in [(p, q), (q, p), (p, p), (p, neg)] {
+                let s = add_slope(&a, &b);
+                let want = reference(&a, &b);
+                assert_eq!(add_verify(&a, &b, &s), Some(want));
+                if let Some((x, y)) = want {
+                    assert_eq!(g(&x), y.square(), "sum on E2'");
+                } else {
+                    assert!(s.is_zero(), "infinity takes slope 0");
+                }
+                // Any other slope is rejected.
+                assert_eq!(add_verify(&a, &b, &s.add(&Fp2::ONE)), None);
+            }
+        }
+    }
 }

@@ -39,39 +39,53 @@ pub trait G2Add {
     }
 }
 
-/// Hints for one `map_to_curve` call.
+/// Hints for one `map_to_curve_simple_swu` call.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct MapHints {
     /// The RFC's y on E2' (`sgn0(y) == sgn0(u)`).
     pub y: Fp2,
     /// `inv0(Z^2 u^4 + Z u^2)`.
     pub inv_sswu: Fp2,
-    /// `inv0(x_den * y_den)` of the 3-isogeny at this map's E2' point.
-    pub inv_iso: Fp2,
 }
 
-/// Client-supplied square roots and inverses that let [`hash_to_g2_verify`]
-/// check RFC 9380 hash_to_curve without computing them.
+/// Client-supplied square roots, inverses and a slope that let
+/// [`hash_to_g2_verify`] check RFC 9380 hash_to_curve without computing
+/// them. Every value is uniquely determined by the message.
+///
+/// The two SSWU points are added on E2' and the 3-isogeny is applied once:
+/// it is a group homomorphism, so `iso(Q0') + iso(Q1') = iso(Q0' + Q1')`
+/// is the RFC's `R = Q0 + Q1`.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Hints {
     pub maps: [MapHints; 2],
+    /// Slope of the E2' addition (see [`sswu::add_verify`]).
+    pub slope: Fp2,
+    /// `inv0(R * 9 x_den * 27 y_den)` of the isogeny at the E2' sum
+    /// (see [`iso::verify`]); 0 if the sum is the point at infinity.
+    pub inv_iso: Fp2,
 }
 
 impl Hints {
     pub const LEN: usize = 576;
 
-    /// Map 0 then map 1, each `y || inv_sswu || inv_iso`, Fp2 as `c0 || c1`,
-    /// every Fp as the canonical big-endian Montgomery representative
-    /// ([`Fp::to_mont_bytes_be`]), so decoding needs no multiplication.
+    /// `y0 || inv_sswu0 || y1 || inv_sswu1 || slope || inv_iso`, Fp2 as
+    /// `c0 || c1`, every Fp as the canonical big-endian Montgomery
+    /// representative ([`Fp::to_mont_bytes_be`]), so decoding needs no
+    /// multiplication.
     pub fn to_bytes(&self) -> [u8; Self::LEN] {
+        let vals = [
+            self.maps[0].y,
+            self.maps[0].inv_sswu,
+            self.maps[1].y,
+            self.maps[1].inv_sswu,
+            self.slope,
+            self.inv_iso,
+        ];
         let mut o = [0u8; Self::LEN];
-        for (i, m) in self.maps.iter().enumerate() {
-            let b = 288 * i;
-            for (k, v) in [m.y, m.inv_sswu, m.inv_iso].iter().enumerate() {
-                let off = b + 96 * k;
-                o[off..off + 48].copy_from_slice(&v.c0.to_mont_bytes_be());
-                o[off + 48..off + 96].copy_from_slice(&v.c1.to_mont_bytes_be());
-            }
+        for (k, v) in vals.iter().enumerate() {
+            let off = 96 * k;
+            o[off..off + 48].copy_from_slice(&v.c0.to_mont_bytes_be());
+            o[off + 48..off + 96].copy_from_slice(&v.c1.to_mont_bytes_be());
         }
         o
     }
@@ -79,23 +93,31 @@ impl Hints {
     /// `None` if any field element is non-canonical (>= p): the encoding is
     /// a bijection, so the hints stay uniquely determined.
     pub fn from_bytes(b: &[u8; Self::LEN]) -> Option<Hints> {
-        let fp = |off: usize| Fp::from_mont_bytes_be(b[off..off + 48].try_into().unwrap());
-        let f = |off: usize| -> Option<Fp2> {
-            Some(Fp2 {
-                c0: fp(off)?,
-                c1: fp(off + 48)?,
-            })
+        // Filled in place: building it from nested Options blew the 4 KiB
+        // SBF stack frame.
+        let mut h = Hints {
+            maps: [MapHints {
+                y: Fp2::ZERO,
+                inv_sswu: Fp2::ZERO,
+            }; 2],
+            slope: Fp2::ZERO,
+            inv_iso: Fp2::ZERO,
         };
-        let m = |b: usize| -> Option<MapHints> {
-            Some(MapHints {
-                y: f(b)?,
-                inv_sswu: f(b + 96)?,
-                inv_iso: f(b + 192)?,
-            })
-        };
-        Some(Hints {
-            maps: [m(0)?, m(288)?],
-        })
+        let [m0, m1] = &mut h.maps;
+        let slots = [
+            &mut m0.y,
+            &mut m0.inv_sswu,
+            &mut m1.y,
+            &mut m1.inv_sswu,
+            &mut h.slope,
+            &mut h.inv_iso,
+        ];
+        for (k, v) in slots.into_iter().enumerate() {
+            let fp = |off: usize| Fp::from_mont_bytes_be(b[off..off + 48].try_into().unwrap());
+            v.c0 = fp(96 * k)?;
+            v.c1 = fp(96 * k + 48)?;
+        }
+        Some(h)
     }
 }
 
@@ -110,16 +132,19 @@ pub fn hash_to_g2_verify<H: Sha256, A: G2Add>(
     hints: &Hints,
 ) -> Option<[u8; 192]> {
     let u = hash_to_field_fp2::<H>(msg, dst);
-    let q0 = map_to_curve_verify(&u[0], &hints.maps[0])?;
-    let q1 = map_to_curve_verify(&u[1], &hints.maps[1])?;
-    let r = A::add(&q0, &q1)?;
+    let [m0, m1] = &hints.maps;
+    let q0 = sswu::verify(&u[0], &m0.y, &m0.inv_sswu)?;
+    let q1 = sswu::verify(&u[1], &m1.y, &m1.inv_sswu)?;
+    let r = iso_of_sum(sswu::add_verify(&q0, &q1, &hints.slope)?, &hints.inv_iso)?;
     cofactor::clear_cofactor::<A>(&r)
 }
 
-#[inline(never)]
-fn map_to_curve_verify(u: &Fp2, h: &MapHints) -> Option<[u8; 192]> {
-    let (x, y) = sswu::verify(u, &h.y, &h.inv_sswu)?;
-    iso::verify(&x, &y, &h.inv_iso)
+/// The isogeny at the E2' sum (`None`: infinity, whose hint must be 0).
+fn iso_of_sum(sum: Option<(Fp2, Fp2)>, inv_iso: &Fp2) -> Option<[u8; 192]> {
+    match sum {
+        Some((x, y)) => iso::verify(&x, &y, inv_iso),
+        None => inv_iso.is_zero().then_some(INFINITY),
+    }
 }
 
 /// Encoding of the point at infinity.
@@ -188,4 +213,15 @@ fn decode_g2_with(b: &[u8; 192], parse: fn(&[u8; 48]) -> Option<Fp>) -> Option<D
         c1: fp(96)?,
     };
     Some(Some((x, y)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infinite_sum_requires_zero_iso_hint() {
+        assert_eq!(iso_of_sum(None, &Fp2::ZERO), Some(INFINITY));
+        assert_eq!(iso_of_sum(None, &Fp2::ONE), None);
+    }
 }

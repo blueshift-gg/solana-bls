@@ -140,11 +140,17 @@ fn hints_roundtrip_bytes() {
         assert_eq!(b.len(), Hints::LEN);
         // Montgomery representatives, c0 || c1.
         let mont = |v: &Fp2| [v.c0.to_mont_bytes_be(), v.c1.to_mont_bytes_be()].concat();
-        assert_eq!(&b[..96], &mont(&h.maps[0].y)[..]);
-        assert_eq!(&b[96..192], &mont(&h.maps[0].inv_sswu)[..]);
-        assert_eq!(&b[192..288], &mont(&h.maps[0].inv_iso)[..]);
-        assert_eq!(&b[288..384], &mont(&h.maps[1].y)[..]);
-        assert_eq!(&b[480..576], &mont(&h.maps[1].inv_iso)[..]);
+        let order = [
+            h.maps[0].y,
+            h.maps[0].inv_sswu,
+            h.maps[1].y,
+            h.maps[1].inv_sswu,
+            h.slope,
+            h.inv_iso,
+        ];
+        for (k, v) in order.iter().enumerate() {
+            assert_eq!(&b[96 * k..96 * k + 96], &mont(v)[..], "element {k}");
+        }
         let h2 = Hints::from_bytes(&b).unwrap();
         assert_eq!(h2.to_bytes(), b);
         // Every element is checked canonical.
@@ -223,14 +229,20 @@ fn rejects_bad_inverse_hint() {
             h.maps[i].inv_sswu = h.maps[i].inv_sswu.add(&one);
             assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
             let mut h = compute_hints(&m, DST);
-            h.maps[i].inv_iso = h.maps[i].inv_iso.add(&one);
-            assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
-            let mut h = compute_hints(&m, DST);
-            h.maps[i].inv_iso = Fp2::ZERO;
-            assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
-            let mut h = compute_hints(&m, DST);
             h.maps[i].inv_sswu = Fp2::ZERO;
             assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
         }
+        let mut h = compute_hints(&m, DST);
+        h.slope = h.slope.add(&one);
+        assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
+        let mut h = compute_hints(&m, DST);
+        h.slope = Fp2::ZERO;
+        assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
+        let mut h = compute_hints(&m, DST);
+        h.inv_iso = h.inv_iso.add(&one);
+        assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
+        let mut h = compute_hints(&m, DST);
+        h.inv_iso = Fp2::ZERO;
+        assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
     }
 }

@@ -50,16 +50,27 @@ impl G2Add for AffineAdd {
 /// Hints for `hash_to_g2_verify(msg, dst, _)`.
 pub fn compute_hints(msg: &[u8], dst: &[u8]) -> Hints {
     let u = hash_to_field_fp2::<Sha2>(msg, dst);
-    let map = |u: &Fp2| {
-        let (x, y, inv_sswu) = sswu::compute(u);
-        MapHints {
-            y,
-            inv_sswu,
-            inv_iso: iso::compute_hint(&x),
-        }
+    let (x0, y0, i0) = sswu::compute(&u[0]);
+    let (x1, y1, i1) = sswu::compute(&u[1]);
+    let (q0, q1) = ((x0, y0), (x1, y1));
+    let slope = sswu::add_slope(&q0, &q1);
+    let inv_iso = match sswu::add_verify(&q0, &q1, &slope).expect("computed slope verifies") {
+        Some((x, _)) => iso::compute_hint(&x),
+        None => Fp2::ZERO,
     };
     Hints {
-        maps: [map(&u[0]), map(&u[1])],
+        maps: [
+            MapHints {
+                y: y0,
+                inv_sswu: i0,
+            },
+            MapHints {
+                y: y1,
+                inv_sswu: i1,
+            },
+        ],
+        slope,
+        inv_iso,
     }
 }
 
