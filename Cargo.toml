@@ -1,0 +1,13 @@
+[package]
+name = "pq-quorum-bls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+std = []
+
+[dev-dependencies]
+num-bigint = "0.4"
+rand = "0.8"
