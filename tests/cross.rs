@@ -1,10 +1,10 @@
 #![cfg(feature = "std")]
 use bls12_381::hash_to_curve::{ExpandMsgXmd, HashToCurve};
 use bls12_381::{G2Affine, G2Projective};
-use afterglow_bls::compute::{compute_hints, hash_to_g2, AffineAdd};
-use afterglow_bls::xmd::Sha2;
-use afterglow_bls::{hash_to_g2_verify, G2Add};
 use rand::{rngs::StdRng, Rng, RngCore, SeedableRng};
+use solana_bls::compute::{compute_hints, hash_to_g2, AffineAdd};
+use solana_bls::xmd::Sha2;
+use solana_bls::{hash_to_g2_verify, G2Add};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const DST_POP: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";

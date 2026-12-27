@@ -10,10 +10,15 @@ pub mod fp;
 pub mod fp2;
 pub mod iso;
 pub mod sswu;
+pub mod syscall;
 pub mod xmd;
 
 pub use fp::Fp;
 pub use fp2::Fp2;
+pub use syscall::{verify, VerifyError};
+
+/// The proof-of-possession ciphersuite DST, which Alpenglow signs with.
+pub const DST_POP: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
 
 use xmd::{hash_to_field_fp2, Sha256};
 
