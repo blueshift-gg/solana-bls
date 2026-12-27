@@ -101,6 +101,7 @@ impl G2Add for SyscallG2Add {
 
 /// Decompresses a G1 point (48 → 96 bytes); `None` if invalid or outside
 /// the subgroup.
+#[inline(never)]
 fn decompress_g1(p: &[u8; 48]) -> Option<[u8; 96]> {
     #[cfg(target_os = "solana")]
     {
@@ -117,6 +118,7 @@ fn decompress_g1(p: &[u8; 48]) -> Option<[u8; 96]> {
 
 /// Decompresses a G2 point (96 → 192 bytes); `None` if invalid or outside
 /// the subgroup.
+#[inline(never)]
 fn decompress_g2(p: &[u8; 96]) -> Option<[u8; 192]> {
     #[cfg(target_os = "solana")]
     {
@@ -132,6 +134,7 @@ fn decompress_g2(p: &[u8; 96]) -> Option<[u8; 192]> {
 }
 
 /// `e(-g1, sig) · e(pk, h) == 1`.
+#[inline(never)]
 fn pairing_check(pk: &[u8; 96], sig: &[u8; 192], h: &[u8; 192]) -> bool {
     #[cfg(target_os = "solana")]
     {
@@ -159,6 +162,14 @@ fn is_infinity(first_byte: u8) -> bool {
     first_byte & 0x40 != 0
 }
 
+/// `H(msg)` from `hints`. Kept out of line so the decoded [`Hints`] do not
+/// share [`verify`]'s stack frame (SBF frames are 4 KiB).
+#[inline(never)]
+fn hash_with_hints(msg: &[u8], dst: &[u8], hints: &[u8; Hints::LEN]) -> Option<[u8; 192]> {
+    let hints = Hints::from_bytes(hints)?;
+    hash_to_g2_verify::<SolSha256, SyscallG2Add>(msg, dst, &hints)
+}
+
 /// Why [`verify`] rejected a signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyError {
@@ -181,9 +192,7 @@ pub fn verify(
     hints: &[u8; Hints::LEN],
     dst: &[u8],
 ) -> Result<(), VerifyError> {
-    let hints = Hints::from_bytes(hints).ok_or(VerifyError::BadHints)?;
-    let h = hash_to_g2_verify::<SolSha256, SyscallG2Add>(msg, dst, &hints)
-        .ok_or(VerifyError::BadHints)?;
+    let h = hash_with_hints(msg, dst, hints).ok_or(VerifyError::BadHints)?;
     if is_infinity(pk_compressed[0]) || is_infinity(sig_compressed[0]) {
         return Err(VerifyError::BadSignature);
     }

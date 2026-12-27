@@ -51,6 +51,7 @@ pub fn expand_message_xmd<H: Sha256>(msg: &[u8], dst: &[u8]) -> [u8; LEN_IN_BYTE
 }
 
 /// RFC 9380 §5.2 `hash_to_field` with count = 2, m = 2, L = 64.
+#[inline(never)]
 pub fn hash_to_field_fp2<H: Sha256>(msg: &[u8], dst: &[u8]) -> [Fp2; 2] {
     let u = expand_message_xmd::<H>(msg, dst);
     let el = |off: usize| Fp::from_u512_be(u[off..off + 64].try_into().unwrap());
