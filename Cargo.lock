@@ -2099,6 +2099,7 @@ name = "solana-bls"
 version = "0.0.0"
 dependencies = [
  "bls12_381",
+ "blst",
  "num-bigint",
  "proptest",
  "rand 0.8.8",

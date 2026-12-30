@@ -138,6 +138,7 @@ Field arithmetic uses 14×29-bit Montgomery limbs: SBPF v3 has no 64×64→128 m
 | `cargo test --lib` | 39 | Field arithmetic, SSWU, isogeny and cofactor unit tests, including the RFC 9380 isogeny and `psi` constants |
 | `cargo test --test rfc9380` | 8 | RFC 9380 J.10.1 vectors for `hash_to_field` and `hash_to_curve`; rejection of wrong-sign, wrong-branch and bad-inverse hints, and of off-curve second points, including the `x₃ = x₀` case |
 | `cargo test --test cross` | 4 | Cross-checks of `hash_to_g2`, the hint-free `hash_to_g2_compute` and G2 addition against the [`bls12_381`](https://crates.io/crates/bls12_381) crate |
+| `cargo test --test blst` | 3 | Signatures from a standard [`blst`](https://crates.io/crates/blst) `min_pk` signer verify under any DST (including 1- and 255-byte DSTs and a 32-byte digest as the message); a DST mismatch is rejected; blst's `aug` is a message prefix |
 | `cargo test --test verify` | 9 | `verify_with_hints` and `verify_uncompressed_with_hints` end-to-end off-chain (+1 with `big-mod-exp` for `verify` and `verify_uncompressed`): valid signatures, wrong key/message/DST, identity, off-curve and out-of-subgroup points, proptest sign/verify and hint bit flips |
 | `cargo test -p program` | 11 | `verify_with_hints` and `verify_uncompressed_with_hints` inside an SBF program on the real syscalls, against `solana-bls-signatures` signatures; CU benchmarks |
 | `cargo test -p program --features big-mod-exp` | +6 | the hint-free `verify` on SBF through `sol_big_mod_exp`; CU benchmarks |

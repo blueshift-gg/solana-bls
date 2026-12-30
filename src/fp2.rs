@@ -272,8 +272,13 @@ mod tests {
     fn mul_matches_fp_formula() {
         let mut rng = StdRng::seed_from_u64(12);
         let pm1 = Fp::ONE.neg();
-        let mut v = std::vec![Fp::ZERO, Fp::ONE, pm1, pm1.add(&pm1)];
-        v.extend((0..12).map(|_| rand_fp2(&mut rng).c0));
+        let edges = [Fp::ZERO, Fp::ONE, pm1, pm1.add(&pm1)];
+        let v: [Fp; 16] = core::array::from_fn(|i| {
+            edges
+                .get(i)
+                .copied()
+                .unwrap_or_else(|| rand_fp2(&mut rng).c0)
+        });
         for a0 in &v {
             for a1 in &v {
                 for (b0, b1) in [(a1, a0), (&pm1, &pm1), (a0, &Fp::ZERO), (&Fp::ZERO, a1)] {
@@ -292,8 +297,13 @@ mod tests {
     fn square_matches_fp_formula() {
         let mut rng = StdRng::seed_from_u64(13);
         let pm1 = Fp::ONE.neg();
-        let mut v = std::vec![Fp::ZERO, Fp::ONE, pm1, pm1.add(&pm1)];
-        v.extend((0..20).map(|_| rand_fp2(&mut rng).c0));
+        let edges = [Fp::ZERO, Fp::ONE, pm1, pm1.add(&pm1)];
+        let v: [Fp; 24] = core::array::from_fn(|i| {
+            edges
+                .get(i)
+                .copied()
+                .unwrap_or_else(|| rand_fp2(&mut rng).c0)
+        });
         for a0 in &v {
             for a1 in &v {
                 let a = Fp2 { c0: *a0, c1: *a1 };

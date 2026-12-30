@@ -1,8 +1,5 @@
 #![no_std]
 
-#[cfg(test)]
-extern crate std;
-
 pub mod cofactor;
 #[cfg(not(target_os = "solana"))]
 pub mod compute;

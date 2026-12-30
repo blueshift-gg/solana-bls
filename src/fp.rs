@@ -654,7 +654,6 @@ mod tests {
     use super::*;
     use num_bigint::BigUint;
     use rand::{RngCore, SeedableRng, rngs::StdRng};
-    use std::{vec, vec::Vec};
 
     pub(crate) const P_HEX: &str = "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab";
 
@@ -685,19 +684,18 @@ mod tests {
         Fp::from_u512_be(&b)
     }
 
-    /// Random elements plus the edge values 0, 1, 2, p-1, p-2.
-    fn samples(seed: u64, n: usize) -> Vec<Fp> {
+    /// The edge values 0, 1, 2, p-1, p-2, then `N - 5` random elements.
+    fn samples<const N: usize>(seed: u64) -> [Fp; N] {
         let mut rng = StdRng::seed_from_u64(seed);
         let pm = |k: u8| Fp::from_bytes_be(&to48(&(p() - k))).unwrap();
-        let mut v = vec![Fp::ZERO, Fp::ONE, Fp::ONE.add(&Fp::ONE), pm(1), pm(2)];
-        v.extend((0..n).map(|_| rand_fp(&mut rng)));
-        v
+        let edges = [Fp::ZERO, Fp::ONE, Fp::ONE.add(&Fp::ONE), pm(1), pm(2)];
+        core::array::from_fn(|i| edges.get(i).copied().unwrap_or_else(|| rand_fp(&mut rng)))
     }
 
     #[test]
     fn mul_square_match_bigint() {
         let p = p();
-        let s = samples(1, 300);
+        let s = samples::<305>(1);
         for a in &s {
             for b in s.iter().take(40) {
                 let r = a.mul(b);
@@ -716,7 +714,7 @@ mod tests {
     #[test]
     fn add_sub_neg_match_bigint() {
         let p = p();
-        let s = samples(2, 200);
+        let s = samples::<205>(2);
         for a in &s {
             for b in s.iter().take(40) {
                 let (ba, bb) = (big(a), big(b));
@@ -790,7 +788,7 @@ mod tests {
     fn mont_bytes_match_bigint() {
         let p = p();
         let r = BigUint::from(1u8) << 406;
-        for a in samples(14, 500) {
+        for a in samples::<505>(14) {
             let m = a.to_mont_bytes_be();
             assert_eq!(BigUint::from_bytes_be(&m), big(&a) * &r % &p);
             assert_eq!(Fp::from_mont_bytes_be(&m), Some(a));
@@ -813,7 +811,7 @@ mod tests {
     fn mul_small_matches_bigint() {
         let p = p();
         let ks = [0u64, 1, 2, 9, 12, 27, 216, 264, 11664, (1 << 20) - 1];
-        for a in samples(15, 300) {
+        for a in samples::<305>(15) {
             for k in ks.iter().copied().chain([a.0[0] & 0xfffff, a.0[1] & 0xfff]) {
                 let r = a.mul_small(k);
                 check_inv(&r);
@@ -832,7 +830,7 @@ mod tests {
     #[test]
     fn lincomb_matches_bigint() {
         let p = p();
-        let s = samples(16, 200);
+        let s = samples::<205>(16);
         for w in s.windows(4) {
             let ks = [
                 [1i64, -1, 0, 0],
@@ -888,7 +886,7 @@ mod tests {
 
     #[test]
     fn sgn0_matches_parity() {
-        for a in samples(11, 500) {
+        for a in samples::<505>(11) {
             assert_eq!(a.sgn0(), big(&a).bit(0));
         }
     }

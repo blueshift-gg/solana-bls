@@ -1,4 +1,4 @@
-//! Compute mode (std only): hint generation, an affine [`G2Add`] that mirrors
+//! Compute mode (off-chain only): hint generation, an affine [`G2Add`] that mirrors
 //! the `sol_curve_group_op` G2 BE ADD syscall, and full hash_to_g2.
 
 use crate::xmd::Sha2;
