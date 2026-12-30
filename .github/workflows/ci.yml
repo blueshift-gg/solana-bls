@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  fmt:
+    name: cargo +nightly fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt
+      - run: cargo +nightly fmt --all -- --check
+      - run: cargo +nightly fmt --all --manifest-path fuzz/Cargo.toml -- --check
+
+  clippy:
+    name: cargo +nightly clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo +nightly clippy --workspace --all-targets -- -D warnings
+      - run: cargo +nightly clippy --workspace --all-targets --features big-mod-exp -- -D warnings
+
+  test:
+    name: cargo test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Host tests only: the off-chain fallback, RFC 9380 vectors and the
+      # cross-checks. The on-chain tests in `program/` need `cargo build-sbf`
+      # and run in the `sbf` job.
+      - run: cargo test --release -p solana-bls
+      - run: cargo doc --no-deps -p solana-bls
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  sbf:
+    name: on-chain tests (Mollusk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the Solana CLI (cargo build-sbf)
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      # An SBF stack-frame overflow is only a warning in build-sbf; fail on it.
+      - name: Build the demo program
+        run: |
+          cargo build-sbf --manifest-path program/Cargo.toml --arch v3 2>&1 | tee build.log
+          ! grep -E "Stack offset|overflows" build.log
+      - run: cargo test -p program -- --nocapture --test-threads=1
+      # Hint-free verification through `sol_big_mod_exp` (Mollusk enables
+      # every feature gate, including ones inactive on public clusters).
+      - name: Build the demo program with big-mod-exp
+        run: |
+          cargo build-sbf --manifest-path program/Cargo.toml --arch v3 --features big-mod-exp 2>&1 | tee build.log
+          ! grep -E "Stack offset|overflows" build.log
+      - run: cargo test -p program --features big-mod-exp -- --nocapture --test-threads=1

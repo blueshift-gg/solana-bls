@@ -1,6 +1,5 @@
-#![cfg(feature = "std")]
-use solana_bls::xmd::{hash_to_field_fp2, Sha2};
-use solana_bls::Fp2;
+use solana_bls::xmd::{Sha2, hash_to_field_fp2};
+use solana_bls::{Fp2, iso};
 
 const DST: &[u8] = b"QUUX-V01-CS02-with-BLS12381G2_XMD:SHA-256_SSWU_RO_";
 
@@ -64,8 +63,8 @@ fn hash_to_field_rfc_vectors() {
     }
 }
 
-use solana_bls::compute::{compute_hints, hash_to_g2, AffineAdd};
-use solana_bls::{hash_to_g2_verify, sswu, Fp, Hints};
+use solana_bls::compute::{AffineAdd, compute_hints, hash_to_g2};
+use solana_bls::{Fp, Hints, hash_to_g2_verify, sswu};
 
 fn hex_bytes(s: &str) -> Vec<u8> {
     (0..s.len() / 2)
@@ -142,22 +141,42 @@ fn hints_roundtrip_bytes() {
         let mont = |v: &Fp2| [v.c0.to_mont_bytes_be(), v.c1.to_mont_bytes_be()].concat();
         let order = [
             h.maps[0].y,
-            h.maps[0].inv_sswu,
+            h.maps[0].x,
             h.maps[1].y,
-            h.maps[1].inv_sswu,
+            h.maps[1].x,
             h.slope,
-            h.inv_iso,
+            h.iso_inv,
         ];
         for (k, v) in order.iter().enumerate() {
-            assert_eq!(&b[96 * k..96 * k + 96], &mont(v)[..], "element {k}");
+            let mut e = b[96 * k..96 * k + 96].to_vec();
+            if k == 1 || k == 3 {
+                // x hints carry their map's branch in the top bit.
+                let is_x2 = h.maps[k / 2].is_x2;
+                assert_eq!(e[0] & Hints::BRANCH_BIT != 0, is_x2, "branch bit {k}");
+                e[0] &= !Hints::BRANCH_BIT;
+            }
+            assert_eq!(e, mont(v), "element {k}");
         }
         let h2 = Hints::from_bytes(&b).unwrap();
         assert_eq!(h2.to_bytes(), b);
-        // Every element is checked canonical.
+        // Every field element is checked canonical by from_bytes.
         for off in (0..Hints::LEN).step_by(48) {
             let mut bad = b;
             bad[off] = 0xff;
             assert!(Hints::from_bytes(&bad).is_none(), "element at {off}");
+        }
+        // The branch bit is only allowed on the two x hints' first bytes.
+        for off in (0..Hints::LEN).step_by(48) {
+            let mut flagged = b;
+            flagged[off] ^= Hints::BRANCH_BIT;
+            let decoded = Hints::from_bytes(&flagged);
+            if off == 96 || off == 288 {
+                let d = decoded.expect("x hint with the branch bit flipped");
+                assert_ne!(d.maps[off / 192].is_x2, h.maps[off / 192].is_x2);
+                assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &d).is_none());
+            } else {
+                assert!(decoded.is_none(), "branch bit at {off}");
+            }
         }
     }
 }
@@ -170,9 +189,15 @@ fn rejects_wrong_sign_hint() {
             h.maps[i].y = h.maps[i].y.neg();
             assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
         }
+        // -iso_inv: the isogeny hint up to sign.
+        let mut h = compute_hints(&m, DST);
+        h.iso_inv = h.iso_inv.neg();
+        assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
     }
 }
 
+/// The other SSWU candidate, with its root if it has one (it never does),
+/// is rejected.
 #[test]
 fn rejects_wrong_branch_hint() {
     let (mut saw_root, mut saw_nonroot) = (0, 0);
@@ -182,30 +207,43 @@ fn rejects_wrong_branch_hint() {
         for i in 0..2 {
             let mut h = compute_hints(&m, DST);
             let t = sswu::mul_by_z(&u[i].square());
-            let x1 = sswu::x1(&h.maps[i].inv_sswu);
+            let x1 = sswu::x1(&t.square().add(&t).invert());
             let x2 = t.mul(&x1);
-            let (g1, g2) = (sswu::g(&x1), sswu::g(&x2));
             let y = h.maps[i].y;
-            let other = if y.square() == g1 {
+            let other = if h.maps[i].x == x1 {
+                assert_eq!(y.square(), sswu::g(&x1));
+                assert!(!h.maps[i].is_x2);
                 branch1 += 1;
-                g2
+                x2
             } else {
-                assert_eq!(y.square(), g2);
+                assert_eq!(h.maps[i].x, x2);
+                assert_eq!(y.square(), sswu::g(&x2));
+                assert!(h.maps[i].is_x2);
                 branch2 += 1;
-                g1
+                x1
             };
-            h.maps[i].y = match other.sqrt() {
+            h.maps[i].x = other;
+            for is_x2 in [false, true] {
+                h.maps[i].is_x2 = is_x2;
+                for y in [y, y.neg()] {
+                    h.maps[i].y = y;
+                    assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
+                }
+            }
+            // The correct point under the wrong branch bit.
+            let mut w = compute_hints(&m, DST);
+            w.maps[i].is_x2 = !w.maps[i].is_x2;
+            assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &w).is_none());
+            // `other` under its own branch bit, with its root if it had one.
+            h.maps[i].is_x2 = w.maps[i].is_x2;
+            h.maps[i].y = match sswu::g(&other).sqrt() {
                 Some(r) => {
                     saw_root += 1;
-                    if r.sgn0() == u[i].sgn0() {
-                        r
-                    } else {
-                        r.neg()
-                    }
+                    if r.sgn0() == u[i].sgn0() { r } else { r.neg() }
                 }
                 None => {
                     saw_nonroot += 1;
-                    y.add(&Fp2::ONE)
+                    y
                 }
             };
             assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
@@ -218,7 +256,7 @@ fn rejects_wrong_branch_hint() {
 }
 
 #[test]
-fn rejects_bad_inverse_hint() {
+fn rejects_bad_point_hints() {
     let one = Fp2 {
         c0: Fp::ONE,
         c1: Fp::ZERO,
@@ -226,10 +264,10 @@ fn rejects_bad_inverse_hint() {
     for m in msgs() {
         for i in 0..2 {
             let mut h = compute_hints(&m, DST);
-            h.maps[i].inv_sswu = h.maps[i].inv_sswu.add(&one);
+            h.maps[i].x = h.maps[i].x.add(&one);
             assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
             let mut h = compute_hints(&m, DST);
-            h.maps[i].inv_sswu = Fp2::ZERO;
+            h.maps[i].x = Fp2::ZERO;
             assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
         }
         let mut h = compute_hints(&m, DST);
@@ -238,11 +276,87 @@ fn rejects_bad_inverse_hint() {
         let mut h = compute_hints(&m, DST);
         h.slope = Fp2::ZERO;
         assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
+        // iso_inv: off by one, 0 (claiming infinity), its own inverse.
         let mut h = compute_hints(&m, DST);
-        h.inv_iso = h.inv_iso.add(&one);
+        h.iso_inv = h.iso_inv.add(&one);
         assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
         let mut h = compute_hints(&m, DST);
-        h.inv_iso = Fp2::ZERO;
+        h.iso_inv = Fp2::ZERO;
+        assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
+        let mut h = compute_hints(&m, DST);
+        h.iso_inv = h.iso_inv.invert();
         assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
     }
+}
+
+/// The second SSWU point's curve equation is not checked directly: a `y1`
+/// off E2' with a consistent slope and isogeny hint passes every field
+/// check, and must be caught by the G2Add on-curve check of R.
+#[test]
+fn rejects_off_curve_second_point() {
+    let mut tested = 0;
+    for m in msgs() {
+        let u = hash_to_field_fp2::<Sha2>(&m, DST);
+        let h0 = compute_hints(&m, DST);
+        let q0 = (h0.maps[0].x, h0.maps[0].y);
+        let x1 = h0.maps[1].x;
+        for k in 1u8..20 {
+            let mut fake = h0.maps[1].y;
+            for _ in 0..k {
+                fake = fake.add(&Fp2::ONE);
+            }
+            if fake.is_zero() || fake.sgn0() != u[1].sgn0() || q0.0 == x1 {
+                continue;
+            }
+            assert_ne!(fake.square(), sswu::g(&x1));
+            let slope = fake.sub(&q0.1).mul(&x1.sub(&q0.0).invert());
+            let (x3, y3) = sswu::add_verify(&q0, &(x1, fake), &slope).unwrap().unwrap();
+            assert_ne!(x3, q0.0);
+            let iso_inv = iso::inverse(&x3);
+            // Every field-level check passes...
+            assert!(iso::verify(&x3, &y3, &iso_inv).unwrap().is_some());
+            let mut h = h0;
+            h.maps[1].y = fake;
+            h.slope = slope;
+            h.iso_inv = iso_inv;
+            // ...and the on-curve check of R rejects it.
+            assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
+            tested += 1;
+            break;
+        }
+    }
+    assert!(tested >= 8, "tested {tested}");
+}
+
+/// With `x3 = x0` the sum is `-q0`, on E2' whatever `y1` is, so R passes the
+/// on-curve check: this case must check `y1` directly. A slope with
+/// `slope^2 = 2 x0 + x1` forces it for an arbitrary `y1 = y0 + slope (x1 - x0)`.
+#[test]
+fn rejects_second_point_forcing_x3_eq_x0() {
+    let mut tested = 0;
+    for m in msgs() {
+        let u = hash_to_field_fp2::<Sha2>(&m, DST);
+        let h0 = compute_hints(&m, DST);
+        let q0 = (h0.maps[0].x, h0.maps[0].y);
+        let x1 = h0.maps[1].x;
+        let Some(l) = q0.0.add(&q0.0).add(&x1).sqrt() else {
+            continue;
+        };
+        for slope in [l, l.neg()] {
+            let y1 = q0.1.add(&slope.mul(&x1.sub(&q0.0)));
+            if y1.is_zero() || y1.sgn0() != u[1].sgn0() || y1 == h0.maps[1].y {
+                continue;
+            }
+            assert_ne!(y1.square(), sswu::g(&x1));
+            let (x3, y3) = sswu::add_verify(&q0, &(x1, y1), &slope).unwrap().unwrap();
+            assert_eq!((x3, y3), (q0.0, q0.1.neg()), "the sum is -q0, on E2'");
+            let mut h = h0;
+            h.maps[1].y = y1;
+            h.slope = slope;
+            h.iso_inv = iso::inverse(&x3);
+            assert!(hash_to_g2_verify::<Sha2, AffineAdd>(&m, DST, &h).is_none());
+            tested += 1;
+        }
+    }
+    assert!(tested >= 4, "tested {tested}");
 }

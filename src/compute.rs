@@ -1,10 +1,8 @@
 //! Compute mode (std only): hint generation, an affine [`G2Add`] that mirrors
 //! the `sol_curve_group_op` G2 BE ADD syscall, and full hash_to_g2.
 
-use crate::xmd::{hash_to_field_fp2, Sha2};
-use crate::{
-    decode_g2, encode_g2, hash_to_g2_verify, iso, sswu, Fp, Fp2, G2Add, Hints, MapHints, INFINITY,
-};
+use crate::xmd::Sha2;
+use crate::{Fp, Fp2, G2Add, Hints, INFINITY, decode_g2, encode_g2, hash_to_g2_verify};
 
 /// 4 (Montgomery form); E2: y^2 = x^3 + 4(1+u).
 const C4: Fp = Fp::from_hex("4");
@@ -49,29 +47,7 @@ impl G2Add for AffineAdd {
 
 /// Hints for `hash_to_g2_verify(msg, dst, _)`.
 pub fn compute_hints(msg: &[u8], dst: &[u8]) -> Hints {
-    let u = hash_to_field_fp2::<Sha2>(msg, dst);
-    let (x0, y0, i0) = sswu::compute(&u[0]);
-    let (x1, y1, i1) = sswu::compute(&u[1]);
-    let (q0, q1) = ((x0, y0), (x1, y1));
-    let slope = sswu::add_slope(&q0, &q1);
-    let inv_iso = match sswu::add_verify(&q0, &q1, &slope).expect("computed slope verifies") {
-        Some((x, _)) => iso::compute_hint(&x),
-        None => Fp2::ZERO,
-    };
-    Hints {
-        maps: [
-            MapHints {
-                y: y0,
-                inv_sswu: i0,
-            },
-            MapHints {
-                y: y1,
-                inv_sswu: i1,
-            },
-        ],
-        slope,
-        inv_iso,
-    }
+    crate::compute_hints_with::<Sha2>(msg, dst)
 }
 
 /// RFC 9380 hash_to_curve to G2 (BE Zcash uncompressed).

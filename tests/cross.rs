@@ -1,10 +1,9 @@
-#![cfg(feature = "std")]
 use bls12_381::hash_to_curve::{ExpandMsgXmd, HashToCurve};
 use bls12_381::{G2Affine, G2Projective};
-use rand::{rngs::StdRng, Rng, RngCore, SeedableRng};
-use solana_bls::compute::{compute_hints, hash_to_g2, AffineAdd};
+use rand::{Rng, RngCore, SeedableRng, rngs::StdRng};
+use solana_bls::compute::{AffineAdd, compute_hints, hash_to_g2};
 use solana_bls::xmd::Sha2;
-use solana_bls::{hash_to_g2_verify, G2Add};
+use solana_bls::{G2Add, hash_to_g2_verify};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const DST_POP: &[u8] = b"BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
@@ -85,4 +84,20 @@ fn g2_add_call_count() {
     println!("G2Add calls per hash_to_g2_verify: {n}");
     // 141 for clear_cofactor; Q0 + Q1 is added on E2' before the isogeny.
     assert_eq!(n, 141);
+}
+
+/// The one-pass, hint-free `hash_to_g2_compute` agrees with the reference
+/// (and so with compute-then-verify).
+#[test]
+fn hash_to_g2_compute_matches_bls12_381_crate() {
+    let mut rng = StdRng::seed_from_u64(10);
+    for _ in 0..200 {
+        let len = rng.gen_range(0..=300);
+        let mut msg = vec![0u8; len];
+        rng.fill_bytes(&mut msg);
+        assert_eq!(
+            solana_bls::hash_to_g2_compute::<Sha2, AffineAdd>(&msg, DST_POP),
+            Some(reference(&msg, DST_POP))
+        );
+    }
 }

@@ -7,9 +7,9 @@
 
 #[rustfmt::skip]
 #[path = "fp29_gen.rs"]
-mod gen;
+mod kernels;
 
-use gen::{mont_mul, mont_redc, mont_sqr, prod, prod_kara, redc_cross, redc_diff, P};
+use kernels::{P, mont_mul, mont_redc, mont_sqr, prod, prod_kara, redc_cross, redc_diff};
 
 const W: u32 = 29;
 const M: u64 = (1 << W) - 1;
@@ -126,7 +126,7 @@ const fn mont_mul_const(a: &[u64; N], b: &[u64; N]) -> [u64; N] {
     }
     let mut i = 0;
     while i < N {
-        let m = t[i].wrapping_mul(gen::PINV) & M;
+        let m = t[i].wrapping_mul(kernels::PINV) & M;
         let mut j = 0;
         while j < N {
             t[i + j] += m * P[j];
@@ -154,11 +154,7 @@ const fn mont_mul_const(a: &[u64; N], b: &[u64; N]) -> [u64; N] {
         s[i] = v & M;
         i += 1;
     }
-    if borrow == 0 {
-        s
-    } else {
-        r
-    }
+    if borrow == 0 { s } else { r }
 }
 
 const fn hex_digit(c: u8) -> u64 {
@@ -413,7 +409,7 @@ impl Fp {
             *l = x & M;
         }
         // Output <= 2p.
-        let r = reduce_once(gen::mont_from_u512(&v));
+        let r = reduce_once(kernels::mont_from_u512(&v));
         Fp(reduce_once(r))
     }
 
@@ -445,59 +441,219 @@ impl Fp {
         self.canonical_limbs()[0] & 1 == 1
     }
 
-    #[cfg(feature = "std")]
-    fn pow(&self, e: &[u64; 6]) -> Fp {
+    /// `self^e` through the `sol_big_mod_exp` syscall (SIMD-0012), on the
+    /// raw Montgomery representative (see [`Exp`]).
+    #[cfg(all(target_os = "solana", feature = "big-mod-exp"))]
+    pub(crate) fn pow(&self, e: &Exp) -> Fp {
+        /// `BigModExpParams` (solana-big-mod-exp): VM pointers and lengths.
+        #[repr(C)]
+        struct Params {
+            base: *const u8,
+            base_len: u64,
+            exponent: *const u8,
+            exponent_len: u64,
+            modulus: *const u8,
+            modulus_len: u64,
+        }
+        /// p, little-endian.
+        const P_LE: [u8; 48] = [
+            0xab, 0xaa, 0xff, 0xff, 0xff, 0xff, 0xfe, 0xb9, 0xff, 0xff, 0x53, 0xb1, 0xfe, 0xff,
+            0xab, 0x1e, 0x24, 0xf6, 0xb0, 0xf6, 0xa0, 0xd2, 0x30, 0x67, 0xbf, 0x12, 0x85, 0xf3,
+            0x84, 0x4b, 0x77, 0x64, 0xd7, 0xac, 0x4b, 0x43, 0xb6, 0xa7, 0x1b, 0x4b, 0x9a, 0xe6,
+            0x7f, 0x39, 0xea, 0x11, 0x01, 0x1a,
+        ];
+        // SBF is little-endian, so the LE u64 words are the LE bytes the
+        // syscall takes: no byte encoding or reversal.
+        const _: () = assert!(cfg!(target_endian = "little"));
+        let base = u64s_from_limbs(&self.0);
+        let params = Params {
+            base: base.as_ptr() as *const u8,
+            base_len: 48,
+            exponent: e.le.as_ptr(),
+            exponent_len: 48,
+            modulus: P_LE.as_ptr(),
+            modulus_len: 48,
+        };
+        let mut out = [0u64; 6];
+        // SAFETY: `params` points at three live 48-byte buffers and `out`
+        // has room for the 48-byte (modulus-length) result.
+        let rc = unsafe {
+            solana_define_syscall::definitions::sol_big_mod_exp(
+                &params as *const Params as *const u8,
+                out.as_mut_ptr() as *mut u8,
+            )
+        };
+        assert!(rc == 0, "sol_big_mod_exp failed");
+        // The result is reduced mod p, so it is a canonical Montgomery
+        // representative as it stands.
+        Fp(limbs_from_u64s(&out)).mul(&e.fix)
+    }
+
+    /// `self^e`, square-and-multiply.
+    #[cfg(not(target_os = "solana"))]
+    pub(crate) fn pow(&self, e: &Exp) -> Fp {
         let mut r = Fp::ONE;
         for i in (0..6).rev() {
             for bit in (0..64).rev() {
                 r = r.square();
-                if (e[i] >> bit) & 1 == 1 {
+                if (e.limbs[i] >> bit) & 1 == 1 {
                     r = r.mul(self);
                 }
             }
         }
-        r
+        match &e.post {
+            Some(k) => r.mul(k),
+            None => r,
+        }
     }
 
     /// Inverse via Fermat (p-2); zero maps to zero. Compute mode only.
-    #[cfg(feature = "std")]
+    #[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+    #[inline(never)]
     pub fn invert(&self) -> Fp {
-        const E: [u64; 6] = [
+        self.pow(&Exp::P_MINUS_2)
+    }
+
+    /// Square root (p = 3 mod 4: a^((p+1)/4)); `None` for non-residues.
+    #[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+    #[inline(never)]
+    pub fn sqrt(&self) -> Option<Fp> {
+        let r = self.pow(&Exp::P_PLUS_1_DIV_4);
+        if r.square() == *self { Some(r) } else { None }
+    }
+}
+
+/// A fixed exponent for [`Fp::pow`]: limbs for the software path, the
+/// little-endian bytes `sol_big_mod_exp` takes, and the Montgomery fix-up.
+///
+/// The syscall exponentiates the raw Montgomery representative `aR`, giving
+/// `(aR)^e`, which as a Montgomery representative is the value
+/// `a^e R^(e-1)`; one multiplication by `fix = R^(1-e)` yields `a^e` with no
+/// conversion into or out of Montgomery form.
+#[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+pub(crate) struct Exp {
+    #[cfg_attr(target_os = "solana", allow(dead_code))]
+    limbs: [u64; 6],
+    #[cfg_attr(not(target_os = "solana"), allow(dead_code))]
+    le: [u8; 48],
+    #[cfg_attr(not(target_os = "solana"), allow(dead_code))]
+    fix: Fp,
+    /// A constant factor applied to the result, `self^e * post`. Onchain it
+    /// is folded into `fix`, so it costs nothing.
+    #[cfg_attr(target_os = "solana", allow(dead_code))]
+    post: Option<Fp>,
+}
+
+#[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+impl Exp {
+    /// `p - 2`: Fermat inversion.
+    pub(crate) const P_MINUS_2: Exp = Exp {
+        limbs: [
             0xb9feffffffffaaa9,
             0x1eabfffeb153ffff,
             0x6730d2a0f6b0f624,
             0x64774b84f38512bf,
             0x4b1ba7b6434bacd7,
             0x1a0111ea397fe69a,
-        ];
-        self.pow(&E)
-    }
-
-    /// Square root (p = 3 mod 4: a^((p+1)/4)); `None` for non-residues.
-    #[cfg(feature = "std")]
-    pub fn sqrt(&self) -> Option<Fp> {
-        const E: [u64; 6] = [
+        ],
+        le: [
+            0xa9, 0xaa, 0xff, 0xff, 0xff, 0xff, 0xfe, 0xb9, 0xff, 0xff, 0x53, 0xb1, 0xfe, 0xff,
+            0xab, 0x1e, 0x24, 0xf6, 0xb0, 0xf6, 0xa0, 0xd2, 0x30, 0x67, 0xbf, 0x12, 0x85, 0xf3,
+            0x84, 0x4b, 0x77, 0x64, 0xd7, 0xac, 0x4b, 0x43, 0xb6, 0xa7, 0x1b, 0x4b, 0x9a, 0xe6,
+            0x7f, 0x39, 0xea, 0x11, 0x01, 0x1a,
+        ],
+        fix: Fp::from_hex(
+            "19ea66a2b13c5b3fb47e72f38a6de8fb36639944712d8c5c3976e2d09b54e6e2cd249131918b764fa20639a1d5bef7ae",
+        ),
+        post: None,
+    };
+    /// `(p + 1) / 4`: square root (p = 3 mod 4).
+    pub(crate) const P_PLUS_1_DIV_4: Exp = Exp {
+        limbs: [
             0xee7fbfffffffeaab,
             0x07aaffffac54ffff,
             0xd9cc34a83dac3d89,
             0xd91dd2e13ce144af,
             0x92c6e9ed90d2eb35,
             0x0680447a8e5ff9a6,
-        ];
-        let r = self.pow(&E);
-        if r.square() == *self {
-            Some(r)
-        } else {
-            None
-        }
-    }
+        ],
+        le: [
+            0xab, 0xea, 0xff, 0xff, 0xff, 0xbf, 0x7f, 0xee, 0xff, 0xff, 0x54, 0xac, 0xff, 0xff,
+            0xaa, 0x07, 0x89, 0x3d, 0xac, 0x3d, 0xa8, 0x34, 0xcc, 0xd9, 0xaf, 0x44, 0xe1, 0x3c,
+            0xe1, 0xd2, 0x1d, 0xd9, 0x35, 0xeb, 0xd2, 0x90, 0xed, 0xe9, 0xc6, 0x92, 0xa6, 0xf9,
+            0x5f, 0x8e, 0x7a, 0x44, 0x80, 0x06,
+        ],
+        fix: Fp::from_hex(
+            "1a0111ea397fe69a4b1ba7b6434bacd764774b84f3850abf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab",
+        ),
+        post: None,
+    };
+    /// `(p - 3) / 4`: `a^((p-3)/4)` gives the square root (`a·s`), the
+    /// Legendre symbol (`a·s²`) and, for residues, the inverse square root.
+    pub(crate) const P_MINUS_3_DIV_4: Exp = Exp {
+        limbs: [
+            0xee7fbfffffffeaaa,
+            0x07aaffffac54ffff,
+            0xd9cc34a83dac3d89,
+            0xd91dd2e13ce144af,
+            0x92c6e9ed90d2eb35,
+            0x0680447a8e5ff9a6,
+        ],
+        le: [
+            0xaa, 0xea, 0xff, 0xff, 0xff, 0xbf, 0x7f, 0xee, 0xff, 0xff, 0x54, 0xac, 0xff, 0xff,
+            0xaa, 0x07, 0x89, 0x3d, 0xac, 0x3d, 0xa8, 0x34, 0xcc, 0xd9, 0xaf, 0x44, 0xe1, 0x3c,
+            0xe1, 0xd2, 0x1d, 0xd9, 0x35, 0xeb, 0xd2, 0x90, 0xed, 0xe9, 0xc6, 0x92, 0xa6, 0xf9,
+            0x5f, 0x8e, 0x7a, 0x44, 0x80, 0x06,
+        ],
+        fix: Fp::from_hex(
+            "11cbb6b49d2e65bf995238aa399284d6cc0af3833198e3d9564e1cd0bd67a0987ba2d57175e2d829df22315848ef4beb",
+        ),
+        post: None,
+    };
+    /// `p - 2` with the result times 253/60: `a^(p-2) * 253/60`, the SSWU
+    /// constant `-B'/A' = (253/60)(-1 + u)` folded into the inversion
+    /// behind x1 (see `sswu::compute_pair`).
+    pub(crate) const P_MINUS_2_C253_60: Exp = Exp {
+        limbs: Exp::P_MINUS_2.limbs,
+        le: Exp::P_MINUS_2.le,
+        fix: Fp::from_hex(
+            "7dc7bfa68f65b48364b78c4a3640dec50b91fc07cd6f1673532a08cef04eb7c4743ecc9500032e1eb26aebfbcc469b6",
+        ),
+        post: Some(Fp::from_hex(
+            "11c4ff711ec210c74cec7f673684c72cc8eb1e458445999c64615cbacab4a8324828bbbad70a777747a173333332f8e8",
+        )),
+    };
+    /// `(p - 3) / 4` with the result halved and the base taken as `2a`:
+    /// `(2a)^((p-3)/4) * HALF_POW = a^((p-3)/4) / 2`, with
+    /// `HALF_POW = 2^(-(p+1)/4)`. Lets the Fp2 square root work on
+    /// `2 delta` and get `t/2` directly, with no multiplications by 1/2.
+    pub(crate) const P_MINUS_3_DIV_4_HALVED: Exp = Exp {
+        limbs: Exp::P_MINUS_3_DIV_4.limbs,
+        le: Exp::P_MINUS_3_DIV_4.le,
+        fix: Fp::from_hex(
+            "14fed3f5120529f5deeaf2e6dc6ad7147da77167b60a5a56c64f25fbf8eae921a8d0cd4380f466c96940cff9b88728dc",
+        ),
+        post: Some(HALF_POW),
+    };
 }
+
+/// `2^(-(p+1)/4)`; see [`Exp::P_MINUS_3_DIV_4_HALVED`].
+#[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+const HALF_POW: Fp = Fp::from_hex(
+    "6af0e0437ff400b6831e36d6bd17ffe48395dabc2d3435e77f76e17009241c5ee67992f72ec05f4c81084fbede3cc09",
+);
+
+/// `5^((p+1)/4)`: 5 = N(Z) is a non-residue, so this squares to `-5`.
+#[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+pub(crate) const SQRT_MINUS_5: Fp = Fp::from_hex(
+    "19cfaba0c258165d092f6bca9a081871e62a126c499340dc71c0e9527f923f3b299592a7a9503066cc5362484d96dd7",
+);
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use num_bigint::BigUint;
-    use rand::{rngs::StdRng, RngCore, SeedableRng};
+    use rand::{RngCore, SeedableRng, rngs::StdRng};
     use std::{vec, vec::Vec};
 
     pub(crate) const P_HEX: &str = "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffaaab";
@@ -621,7 +777,9 @@ mod tests {
 
     #[test]
     fn from_hex_matches_bytes() {
-        let a = Fp::from_hex("11c4ff711ec210c74cec7f673684c72cc8eb1e458445999c64615cbacab4a8324828bbbad70a777747a173333332f8e8");
+        let a = Fp::from_hex(
+            "11c4ff711ec210c74cec7f673684c72cc8eb1e458445999c64615cbacab4a8324828bbbad70a777747a173333332f8e8",
+        );
         let b = BigUint::parse_bytes(b"11c4ff711ec210c74cec7f673684c72cc8eb1e458445999c64615cbacab4a8324828bbbad70a777747a173333332f8e8", 16).unwrap();
         assert_eq!(a.to_bytes_be(), to48(&b));
         assert_eq!(Fp::from_hex("1"), Fp::ONE);
@@ -735,7 +893,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(not(target_os = "solana"))]
     #[test]
     fn invert_and_sqrt() {
         let mut rng = StdRng::seed_from_u64(4);
@@ -748,5 +906,29 @@ mod tests {
         }
         // -1 is a non-residue mod p (p = 3 mod 4)
         assert!(Fp::ONE.neg().sqrt().is_none());
+    }
+
+    /// The scaled exponents' constants: `HALF_POW = 2^(-(p+1)/4)` and
+    /// 253/60, each folded into the onchain fix-up, and
+    /// `(2a)^e * HALF_POW = a^e / 2`.
+    #[cfg(not(target_os = "solana"))]
+    #[test]
+    fn scaled_exponent_constants() {
+        let two = Fp::ONE.add(&Fp::ONE);
+        assert_eq!(two.pow(&Exp::P_PLUS_1_DIV_4).mul(&HALF_POW), Fp::ONE);
+        assert_eq!(
+            Exp::P_MINUS_3_DIV_4.fix.mul(&HALF_POW),
+            Exp::P_MINUS_3_DIV_4_HALVED.fix
+        );
+        // 253/60, folded into the inversion's onchain fix-up.
+        let c = Exp::P_MINUS_2_C253_60.post.unwrap();
+        assert_eq!(c.mul(&Fp::from_hex("3c")), Fp::from_hex("fd"));
+        assert_eq!(Exp::P_MINUS_2.fix.mul(&c), Exp::P_MINUS_2_C253_60.fix);
+        let mut rng = StdRng::seed_from_u64(5);
+        for _ in 0..10 {
+            let a = rand_fp(&mut rng);
+            let half = a.pow(&Exp::P_MINUS_3_DIV_4).mul(&two.invert());
+            assert_eq!(a.add(&a).pow(&Exp::P_MINUS_3_DIV_4_HALVED), half);
+        }
     }
 }

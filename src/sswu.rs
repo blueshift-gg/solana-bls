@@ -1,6 +1,6 @@
 //! RFC 9380 §6.6.2 simplified SWU onto E2': y^2 = x^3 + A'x + B' with
-//! A' = 240u, B' = 1012(1+u), Z = -(2+u). The verify path takes y and
-//! `inv0(Z^2 u^4 + Z u^2)` as hints.
+//! A' = 240u, B' = 1012(1+u), Z = -(2+u). The verify path takes the
+//! point (x, y) as hints.
 
 use crate::{Fp, Fp2};
 
@@ -9,9 +9,13 @@ const C240: Fp = Fp::from_hex("f0");
 /// 1012.
 const C1012: Fp = Fp::from_hex("3f4");
 /// 253/60: -B'/A' = (253/60)(-1 + u).
-const C253_60: Fp = Fp::from_hex("11c4ff711ec210c74cec7f673684c72cc8eb1e458445999c64615cbacab4a8324828bbbad70a777747a173333332f8e8");
+const C253_60: Fp = Fp::from_hex(
+    "11c4ff711ec210c74cec7f673684c72cc8eb1e458445999c64615cbacab4a8324828bbbad70a777747a173333332f8e8",
+);
 /// 253/300: B'/(Z A') = (253/300)(-1 + 3u).
-const C253_300: Fp = Fp::from_hex("185b749ecdc0557018456c7340bd7ee8788e75ab76dec752003a87d9544b4cf3c091bf2452787e4ad652b0a3d709ed84");
+const C253_300: Fp = Fp::from_hex(
+    "185b749ecdc0557018456c7340bd7ee8788e75ab76dec752003a87d9544b4cf3c091bf2452787e4ad652b0a3d709ed84",
+);
 
 /// A' = 240u.
 pub const A: Fp2 = Fp2 {
@@ -61,48 +65,104 @@ pub fn x1(tv1: &Fp2) -> Fp2 {
 }
 
 /// `(t, t^2 + t)` with `t = Z u^2`, so `t^2 + t = Z^2 u^4 + Z u^2`.
+#[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
 fn t_and_den(u: &Fp2) -> (Fp2, Fp2) {
     let t = mul_by_z(&u.square());
     (t, t.square().add(&t))
 }
 
-/// Checks the hints and returns the E2' point `(x, y)`, or `None`.
+/// Checks the point hint `(x, y)` and its branch bit against `u` and
+/// returns the point, or `None`.
 ///
-/// Soundness: for t = Z u^2 != 0, g(t x1) = t^3 g(x1) and t^3 is a non-square
-/// (Z is), so at most one candidate has a non-zero square g; `y^2 == g(x1)` is
-/// tested first, matching the RFC's `is_square(gx1)` preference (also when
-/// g(x1) = 0). In the exceptional case (u = 0) the RFC guarantees g(x1) is
-/// square, so only x1 is accepted.
-pub fn verify(u: &Fp2, y: &Fp2, inv: &Fp2) -> Option<(Fp2, Fp2)> {
-    let (t, den) = t_and_den(u);
-    let exceptional = den.is_zero();
-    if exceptional {
-        if !inv.is_zero() {
-            return None;
-        }
-    } else if den.mul(inv) != Fp2::ONE {
+/// With t = Z u^2 and den = t^2 + t, the RFC's candidates are
+/// `x1 = (-B'/A')(1 + 1/den)` and `x2 = t x1`. Clearing denominators,
+/// `x == x1` iff `den (A'x + B') == -B'`, and (dividing out t != 0)
+/// `x == x2` iff `(t + 1)(A'x + B't) == -B'`. A'x and B't are linear
+/// combinations (A' = 240u, B' = 1012(1+u)), so the branch the hint names
+/// costs two multiplications for x1 (t^2 and one product) and one for x2,
+/// plus u^2. Then `y^2 == g(x)`.
+///
+/// Soundness: t is a non-square (Z is), so g(x2) = t^3 g(x1) means at most
+/// one candidate has a non-zero square g, and `y^2 == g(x2)` with y != 0
+/// proves g(x1) is not a square: the RFC's `is_square(gx1)` choice. If
+/// g(x1) = 0 the RFC takes x1 (0 is square), so x2 with y = 0 is
+/// rejected. The candidates never coincide (x1 = x2 needs t = 1 or
+/// x1 = 0, i.e. t^2 + t + 1 = 0, and 1 and the cube roots of unity, which
+/// lie in Fp, are squares in Fp2), so exactly one branch bit passes and
+/// the hints stay unique. den = 0 only for u = 0 (t = -1 is a square), the
+/// RFC's exceptional case: x1 = B'/(Z A'), whose g is square, so only x1
+/// is accepted.
+pub fn verify(u: &Fp2, y: &Fp2, x: &Fp2, is_x2: bool) -> Option<(Fp2, Fp2)> {
+    if y.square() != g(x) {
         return None;
     }
-    let x1 = x1(inv);
-    let yy = y.square();
-    let x = if yy == g(&x1) {
-        x1
+    verify_except_curve(u, y, x, is_x2)
+}
+
+/// [`verify`] without `y^2 == g(x)`: the x candidate, its branch and the
+/// sign rule. The caller must establish `y^2 == g(x)` some other way (see
+/// `sum_to_iso` in the crate root, which derives it for the second point
+/// from the first point and the syscall's on-curve check of R).
+pub fn verify_except_curve(u: &Fp2, y: &Fp2, x: &Fp2, is_x2: bool) -> Option<(Fp2, Fp2)> {
+    let t = mul_by_z(&u.square());
+    let ok = if t.is_zero() {
+        !is_x2 && *x == x1(&Fp2::ZERO)
+    } else if is_x2 {
+        is_x2_candidate(&t, x)
     } else {
-        if exceptional {
-            return None;
-        }
-        // x2 = t x1, with g(x2) = t^3 g(x1).
-        let x2 = t.mul(&x1);
-        if yy != g(&x2) {
-            return None;
-        }
-        x2
+        is_x1_candidate(&t, x)
     };
-    // sgn0(-0) = sgn0(0), so y = 0 is accepted regardless of sgn0(u).
-    if !y.is_zero() && y.sgn0() != u.sgn0() {
+    if !ok {
         return None;
     }
-    Some((x, *y))
+    if y.is_zero() {
+        // sgn0(-0) = sgn0(0): y = 0 passes the sign rule regardless of u.
+        if is_x2 {
+            return None;
+        }
+    } else if y.sgn0() != u.sgn0() {
+        return None;
+    }
+    Some((*x, *y))
+}
+
+/// `-1012 = p - 1012`.
+const MINUS_1012: Fp = Fp::from_hex(
+    "1a0111ea397fe69a4b1ba7b6434bacd764774b84f38512bf6730d2a0f6b0f6241eabfffeb153ffffb9feffffffffa6b7",
+);
+
+/// `-B'`.
+const MINUS_B: Fp2 = Fp2 {
+    c0: MINUS_1012,
+    c1: MINUS_1012,
+};
+
+/// `x == x1` for t != 0: `(t^2 + t)(A'x + B') == -B'`.
+fn is_x1_candidate(t: &Fp2, x: &Fp2) -> bool {
+    let one = &Fp::ONE;
+    let v = Fp2 {
+        c0: Fp::lincomb([(&x.c1, -240), (one, 1012)]),
+        c1: Fp::lincomb([(&x.c0, 240), (one, 1012)]),
+    };
+    t.square().add(t).mul(&v) == MINUS_B
+}
+
+/// `x == x2` for t != 0: `(t + 1)(A'x + B't) == -B'`.
+fn is_x2_candidate(t: &Fp2, x: &Fp2) -> bool {
+    let v = Fp2 {
+        c0: Fp::lincomb([(&x.c1, -240), (&t.c0, 1012), (&t.c1, -1012)]),
+        c1: Fp::lincomb([(&x.c0, 240), (&t.c0, 1012), (&t.c1, 1012)]),
+    };
+    let mut t1 = *t;
+    t1.c0 = t1.c0.add(&Fp::ONE);
+    t1.mul(&v) == MINUS_B
+}
+
+/// Compute mode: the branch bit for [`verify`], given the RFC's x for `u`.
+#[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+pub fn is_x2(u: &Fp2, x: &Fp2) -> bool {
+    let t = mul_by_z(&u.square());
+    !t.is_zero() && is_x2_candidate(&t, x)
 }
 
 /// Affine addition on E2' checked against the slope hint: `Some(None)` for
@@ -134,7 +194,8 @@ pub fn add_verify(p0: &(Fp2, Fp2), p1: &(Fp2, Fp2), slope: &Fp2) -> Option<Optio
 }
 
 /// Compute mode: the slope hint for [`add_verify`].
-#[cfg(feature = "std")]
+#[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+#[inline(never)]
 pub fn add_slope(p0: &(Fp2, Fp2), p1: &(Fp2, Fp2)) -> Fp2 {
     let ((x0, y0), (x1, y1)) = (p0, p1);
     if x0 != x1 {
@@ -147,30 +208,117 @@ pub fn add_slope(p0: &(Fp2, Fp2), p1: &(Fp2, Fp2)) -> Fp2 {
     }
 }
 
-/// Compute mode: `(x, y, inv_sswu)` per RFC 9380 §6.6.2.
-#[cfg(feature = "std")]
-pub fn compute(u: &Fp2) -> (Fp2, Fp2, Fp2) {
-    let (t, den) = t_and_den(u);
-    let inv = den.invert();
-    let x1 = x1(&inv);
-    let (x, y) = match g(&x1).sqrt() {
-        Some(y) => (x1, y),
-        None => {
-            let x2 = t.mul(&x1);
-            (
-                x2,
-                g(&x2).sqrt().expect("g(x2) is square when g(x1) is not"),
-            )
-        }
-    };
-    let y = if y.sgn0() != u.sgn0() { y.neg() } else { y };
-    (x, y, inv)
+/// Compute mode: RFC 9380 §6.6.2's `(x, y)` for one field element.
+#[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+pub fn compute(u: &Fp2) -> (Fp2, Fp2) {
+    compute_pair(&[*u, *u])[0]
 }
 
-#[cfg(all(test, feature = "std"))]
+/// Compute mode: RFC 9380 §6.6.2's `(x, y)` for both of hash_to_field's
+/// elements, sharing one inversion between their x1 candidates.
+#[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+#[inline(never)]
+pub fn compute_pair(u: &[Fp2; 2]) -> [(Fp2, Fp2); 2] {
+    let (t0, d0) = t_and_den(&u[0]);
+    let (t1, d1) = t_and_den(&u[1]);
+    let [x0, x1] = x1_pair(&d0, &d1);
+    [finish(&u[0], &t0, &x0), finish(&u[1], &t1, &x1)]
+}
+
+/// The x1 candidates for `den0`, `den1` with one Fp inversion: with
+/// `n_i = N(den_i)`, `c = 253/60` and `k = c / (n0 n1)` (the constant
+/// folded into the exponentiation's fix-up), `c inv0(den_i) =
+/// conj(den_i) n_(1-i) k`, and `x1 = c(-1+u) + (-1+u) c inv0(den)` is
+/// additions. A zero den takes the RFC's exceptional x1 and stands in as 1
+/// in the product.
+#[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+#[inline(never)]
+fn x1_pair(d0: &Fp2, d1: &Fp2) -> [Fp2; 2] {
+    let norm = |d: &Fp2| if d.is_zero() { Fp::ONE } else { d.norm() };
+    let (n0, n1) = (norm(d0), norm(d1));
+    let k = n0.mul(&n1).pow(&crate::fp::Exp::P_MINUS_2_C253_60);
+    let x1 = |d: &Fp2, s: Fp| {
+        if d.is_zero() {
+            return x1(&Fp2::ZERO);
+        }
+        // (c inv0(d)) = conj(d) s, then (-1+u)(a + bu) = (-a - b) + (a - b)u.
+        let (a, b) = (d.c0.mul(&s), d.c1.mul(&s).neg());
+        Fp2 {
+            c0: Fp::lincomb([(&a, -1), (&b, -1), (&C253_60, -1)]),
+            c1: Fp::lincomb([(&a, 1), (&b, -1), (&C253_60, 1)]),
+        }
+    };
+    [x1(d0, n1.mul(&k)), x1(d1, n0.mul(&k))]
+}
+
+/// [`map_root`] and the sign fix (`sgn0(y) = sgn0(u)`).
+#[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+#[inline(never)]
+fn finish(u: &Fp2, t: &Fp2, x1: &Fp2) -> (Fp2, Fp2) {
+    let (x, y) = map_root(u, t, x1);
+    let y = if y.sgn0() != u.sgn0() { y.neg() } else { y };
+    (x, y)
+}
+
+/// The RFC's `(x, y)` before the sign fix, in two Fp exponentiations (and
+/// the inversion behind x1).
+///
+/// `g(x1)` is a square in Fp2 iff `n1 = N(g(x1))` is one in Fp, which
+/// `s = n1^((p-3)/4)` settles (`(n1 s)^2 = ±n1`) while giving
+/// `sqrt(n1) = n1 s`. Otherwise x2 = t x1 with t = Z u^2, and
+/// `g(x2) = t^3 g(x1) = (t u)^2 Z g(x1)`, so `y = t u sqrt(Z g(x1))`:
+/// `Z g(x1)` is a square (Z and `g(x1)` both are not) and the root of its
+/// norm `N(Z) n1 = 5 n1` is `sqrt(-5) sqrt(-n1) = sqrt(-5) n1 s`. The same
+/// `s` serves both branches and `g(x2)` is never evaluated; one more
+/// exponentiation in [`Fp2::root_given_norm_root`] finishes either.
+///
+/// The roots are not re-squared: the branch conditions guarantee that the
+/// radicand is a square and that its norm root is right, and the tests
+/// check every step against the RFC.
+#[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+#[inline(never)]
+fn map_root(u: &Fp2, t: &Fp2, x1: &Fp2) -> (Fp2, Fp2) {
+    let gx1 = g(x1);
+    let n1 = gx1.norm();
+    let s = n1.pow(&crate::fp::Exp::P_MINUS_3_DIV_4);
+    let root_n1 = n1.mul(&s);
+    if root_n1.square() == n1 {
+        let y = gx1
+            .root_given_norm_root(&root_n1)
+            .expect("N(g(x1)) is a square, so g(x1) is");
+        return (*x1, y);
+    }
+    // n1 is a non-residue: (n1 s)^2 = n1^((p+1)/2) = -n1. Here den != 0, as
+    // RFC 9380 picks Z so that the exceptional x1 = B'/(Z A') has g(x1)
+    // square, so x2 = t x1 and g(x2) = t^3 g(x1) hold.
+    let r = mul_by_z(&gx1)
+        .root_given_norm_root(&root_n1.mul(&crate::fp::SQRT_MINUS_5))
+        .expect("Z g(x1) is square when g(x1) is not");
+    (t.mul(x1), r.mul(&t.mul(u)))
+}
+
+/// Compute mode: `p0 + p1` on E2' (`None`: the point at infinity).
+#[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+#[inline(never)]
+pub fn add_compute(p0: &(Fp2, Fp2), p1: &(Fp2, Fp2)) -> Option<(Fp2, Fp2)> {
+    let ((x0, y0), (x1, y1)) = (p0, p1);
+    let l = if x0 != x1 {
+        y1.sub(y0).mul(&x1.sub(x0).invert())
+    } else if y0 == y1 && !y0.is_zero() {
+        let xx = x0.square();
+        xx.add(&xx).add(&xx).add(&A).mul(&y0.add(y0).invert())
+    } else {
+        return None;
+    };
+    let x2 = l.square().sub(x0).sub(x1);
+    let y2 = l.mul(&x0.sub(&x2)).sub(y0);
+    Some((x2, y2))
+}
+
+#[cfg(all(test, not(target_os = "solana")))]
 mod add_tests {
     use super::*;
-    use rand::{rngs::StdRng, RngCore, SeedableRng};
+    use rand::{RngCore, SeedableRng, rngs::StdRng};
 
     fn rand_point(rng: &mut StdRng) -> (Fp2, Fp2) {
         let mut b = [0u8; 64];
@@ -181,7 +329,7 @@ mod add_tests {
             c0,
             c1: Fp::from_u512_be(&b),
         };
-        let (x, y, _) = compute(&u);
+        let (x, y) = compute(&u);
         (x, y)
     }
 
@@ -202,6 +350,40 @@ mod add_tests {
     }
 
     #[test]
+    fn minus_b() {
+        assert_eq!(MINUS_B, B.neg());
+    }
+
+    /// compute_pair's shared inversion: every output passes the
+    /// independent `verify` check, including when one element is 0 (den = 0,
+    /// the RFC's exceptional x1) and must not disturb the other.
+    #[test]
+    fn compute_pair_matches_verify() {
+        let mut rng = StdRng::seed_from_u64(33);
+        let mut rand_u = || {
+            let mut b = [0u8; 64];
+            rng.fill_bytes(&mut b);
+            let c0 = Fp::from_u512_be(&b);
+            rng.fill_bytes(&mut b);
+            Fp2 {
+                c0,
+                c1: Fp::from_u512_be(&b),
+            }
+        };
+        for _ in 0..20 {
+            let (a, b) = (rand_u(), rand_u());
+            for u in [[a, b], [Fp2::ZERO, a], [a, Fp2::ZERO], [Fp2::ZERO; 2]] {
+                for (ui, (x, y)) in u.iter().zip(compute_pair(&u)) {
+                    assert_eq!(verify(ui, &y, &x, is_x2(ui, &x)), Some((x, y)));
+                    assert_eq!(verify(ui, &y, &x, !is_x2(ui, &x)), None);
+                }
+            }
+        }
+        let (x, _) = compute(&Fp2::ZERO);
+        assert_eq!(x, x1(&Fp2::ZERO), "u = 0 takes the exceptional x1");
+    }
+
+    #[test]
     fn add_matches_reference() {
         let mut rng = StdRng::seed_from_u64(30);
         for _ in 0..30 {
@@ -211,6 +393,7 @@ mod add_tests {
             for (a, b) in [(p, q), (q, p), (p, p), (p, neg)] {
                 let s = add_slope(&a, &b);
                 let want = reference(&a, &b);
+                assert_eq!(add_compute(&a, &b), want);
                 assert_eq!(add_verify(&a, &b, &s), Some(want));
                 if let Some((x, y)) = want {
                     assert_eq!(g(&x), y.square(), "sum on E2'");

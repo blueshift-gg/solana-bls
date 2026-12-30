@@ -1,4 +1,4 @@
-//! BLS12-381 quadratic extension Fp2 = Fp[u]/(u^2 + 1).
+//! BLS12-381 quadratic extension `Fp2 = Fp[u]/(u^2 + 1)`.
 use crate::fp::Fp;
 
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -44,7 +44,7 @@ impl Fp2 {
         }
     }
 
-    /// Karatsuba with u^2 = -1 (lazy reduction, see [`crate::fp::fp2_mul`]).
+    /// Karatsuba with u^2 = -1 (lazy reduction, see `fp::fp2_mul`).
     pub fn mul(&self, o: &Fp2) -> Fp2 {
         let (c0, c1) = crate::fp::fp2_mul(&self.c0, &self.c1, &o.c0, &o.c1);
         Fp2 { c0, c1 }
@@ -130,7 +130,8 @@ impl Fp2 {
     }
 
     /// Inverse via the norm; zero maps to zero. Compute mode only.
-    #[cfg(feature = "std")]
+    #[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+    #[inline(never)]
     pub fn invert(&self) -> Fp2 {
         let t = self.c0.square().add(&self.c1.square()).invert();
         Fp2 {
@@ -139,36 +140,95 @@ impl Fp2 {
         }
     }
 
-    /// Square root by the complex method. Compute mode only.
-    #[cfg(feature = "std")]
+    /// Square root by the complex (norm) method, `None` for non-squares.
+    /// Two Fp exponentiations ([`Fp2::sqrt_with_norm_root`]). Compute mode
+    /// only.
+    #[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+    #[inline(never)]
     pub fn sqrt(&self) -> Option<Fp2> {
-        let (a0, a1) = (self.c0, self.c1);
-        if a1.is_zero() {
-            return match a0.sqrt() {
-                Some(s) => Some(Fp2 {
-                    c0: s,
-                    c1: Fp::ZERO,
-                }),
-                None => a0.neg().sqrt().map(|s| Fp2 {
-                    c0: Fp::ZERO,
-                    c1: s,
-                }),
-            };
+        if self.c1.is_zero() {
+            return self.sqrt_real();
         }
-        let alpha = a0.square().add(&a1.square()).sqrt()?;
-        let two_inv = Fp::ONE.add(&Fp::ONE).invert();
-        let mut delta = a0.add(&alpha).mul(&two_inv);
-        let x0 = match delta.sqrt() {
-            Some(x) => x,
-            None => {
-                delta = a0.sub(&alpha).mul(&two_inv);
-                delta.sqrt()?
+        let n = self.norm();
+        let alpha = n.mul(&n.pow(&crate::fp::Exp::P_MINUS_3_DIV_4));
+        if alpha.square() != n {
+            return None;
+        }
+        self.sqrt_with_norm_root(&alpha)
+    }
+
+    /// `a0^2 + a1^2`, the norm to Fp.
+    pub fn norm(&self) -> Fp {
+        self.c0.square().add(&self.c1.square())
+    }
+
+    /// Square root given `alpha` with `alpha^2 = norm(self)` (either sign),
+    /// `None` if `self` is not a square. One Fp exponentiation:
+    /// `t = delta^((p-3)/4)` for `delta = (a0 + alpha)/2` gives both
+    /// `sqrt(delta) = delta t` and `1/sqrt(delta) = t` when `delta` is a
+    /// residue. When it is not, the other candidate
+    /// `delta' = (a0 - alpha)/2 = -a1^2/(4 delta)` is, and its root
+    /// `a1 t / 2` (as `t^2 = -1/delta`) comes from the same `t`.
+    #[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+    #[inline(never)]
+    pub fn sqrt_with_norm_root(&self, alpha: &Fp) -> Option<Fp2> {
+        self.root_given_norm_root(alpha)
+            .filter(|r| r.square() == *self)
+    }
+
+    /// [`Fp2::sqrt_with_norm_root`] without the final `r^2 == self` check:
+    /// the root when `self` is a square and `alpha^2 = norm(self)`, which
+    /// the caller guarantees; otherwise an arbitrary value. `None` only from
+    /// the Fp case ([`Fp2::sqrt_real`]).
+    ///
+    /// Works on `2 delta = a0 + alpha` with
+    /// [`Exp::P_MINUS_3_DIV_4_HALVED`](crate::fp::Exp::P_MINUS_3_DIV_4_HALVED),
+    /// which returns `t/2` directly: then `delta t = (2 delta)(t/2)` and
+    /// `a1 t / 2 = a1 (t/2)`, with no multiplications by 1/2.
+    #[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+    #[inline(never)]
+    pub(crate) fn root_given_norm_root(&self, alpha: &Fp) -> Option<Fp2> {
+        if self.c1.is_zero() {
+            return self.sqrt_real();
+        }
+        // a1 != 0 makes delta * delta' = -a1^2/4 non-zero, so delta != 0.
+        let delta2 = self.c0.add(alpha);
+        let half_t = delta2.pow(&crate::fp::Exp::P_MINUS_3_DIV_4_HALVED);
+        let x0 = delta2.mul(&half_t);
+        let half_a1_t = self.c1.mul(&half_t);
+        let xx = x0.square();
+        Some(if xx.add(&xx) == delta2 {
+            // x0 t = delta^((p-1)/2) = 1, so a1 / (2 x0) = a1 t / 2.
+            Fp2 {
+                c0: x0,
+                c1: half_a1_t,
             }
-        };
-        let x1 = a1.mul(&x0.add(&x0).invert());
-        let r = Fp2 { c0: x0, c1: x1 };
-        if r.square() == *self {
-            Some(r)
+        } else {
+            // sqrt(delta') = a1 t / 2 and a1 / (2 sqrt(delta')) = 1/t = -delta t.
+            Fp2 {
+                c0: half_a1_t,
+                c1: x0.neg(),
+            }
+        })
+    }
+
+    /// Square root of an element of Fp (c1 = 0): `r = a0^((p+1)/4)` is the
+    /// root of `a0` if it is a residue, else of `-a0`, making `r u` the root.
+    #[cfg(any(not(target_os = "solana"), feature = "big-mod-exp"))]
+    fn sqrt_real(&self) -> Option<Fp2> {
+        let a0 = self.c0;
+        let r = a0.mul(&a0.pow(&crate::fp::Exp::P_MINUS_3_DIV_4));
+        let rr = r.square();
+        if rr == a0 {
+            Some(Fp2 {
+                c0: r,
+                c1: Fp::ZERO,
+            })
+        } else if rr == a0.neg() {
+            Some(Fp2 {
+                c0: Fp::ZERO,
+                c1: r,
+            })
         } else {
             None
         }
@@ -178,7 +238,7 @@ impl Fp2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::{rngs::StdRng, RngCore, SeedableRng};
+    use rand::{RngCore, SeedableRng, rngs::StdRng};
 
     fn small(n: u8) -> Fp {
         let mut b = [0u8; 48];
@@ -309,7 +369,7 @@ mod tests {
         assert!(Fp2::from_bytes_be(&[0xff; 96]).is_none());
     }
 
-    #[cfg(feature = "std")]
+    #[cfg(not(target_os = "solana"))]
     #[test]
     fn fp2_mul_identity() {
         let mut rng = StdRng::seed_from_u64(7);
@@ -319,7 +379,62 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "std")]
+    /// Squares (with both residue and non-residue `delta`), non-squares, and
+    /// the c0 = 0 / c1 = 0 edge cases, against a square-and-compare oracle.
+    #[cfg(not(target_os = "solana"))]
+    #[test]
+    fn sqrt_squares_and_non_squares() {
+        let mut rng = StdRng::seed_from_u64(81);
+        let (mut squares, mut non_squares) = (0, 0);
+        for i in 0..400 {
+            let mut a = rand_fp2(&mut rng);
+            match i % 8 {
+                0 => a.c1 = Fp::ZERO,
+                1 => a.c0 = Fp::ZERO,
+                _ => {}
+            }
+            let s = a.square();
+            let r = s.sqrt().expect("a square has a root");
+            assert_eq!(r.square(), s);
+            squares += 1;
+            // Exactly half of Fp2* are squares; a random element is tested
+            // for consistency with its norm's Legendre symbol.
+            let n = a.norm();
+            let is_sq = a.is_zero() || n.sqrt().is_some();
+            match a.sqrt() {
+                Some(r) => assert!(is_sq && r.square() == a),
+                None => {
+                    assert!(!is_sq);
+                    non_squares += 1;
+                }
+            }
+        }
+        assert!(squares > 0 && non_squares > 100);
+        assert_eq!(Fp2::ZERO.sqrt(), Some(Fp2::ZERO));
+    }
+
+    /// `sqrt_with_norm_root` accepts either sign of the norm root.
+    #[cfg(not(target_os = "solana"))]
+    #[test]
+    fn sqrt_with_either_norm_root() {
+        let mut rng = StdRng::seed_from_u64(82);
+        for _ in 0..50 {
+            let s = rand_fp2(&mut rng).square();
+            let alpha = s.norm().sqrt().unwrap();
+            for a in [alpha, alpha.neg()] {
+                assert_eq!(s.sqrt_with_norm_root(&a).unwrap().square(), s);
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(not(target_os = "solana"))]
+    fn sqrt_minus_5_constant() {
+        let five = small(5);
+        assert_eq!(crate::fp::SQRT_MINUS_5.square(), five.neg());
+    }
+
+    #[cfg(not(target_os = "solana"))]
     #[test]
     fn sqrt_roundtrip() {
         let mut rng = StdRng::seed_from_u64(8);
@@ -341,21 +456,27 @@ mod tests {
 
     #[test]
     fn sgn0_vectors() {
-        assert!(Fp2 {
-            c0: Fp::ZERO,
-            c1: Fp::ONE
-        }
-        .sgn0());
-        assert!(!Fp2 {
-            c0: small(2),
-            c1: Fp::ONE
-        }
-        .sgn0());
-        assert!(Fp2 {
-            c0: Fp::ONE,
-            c1: Fp::ZERO
-        }
-        .sgn0());
+        assert!(
+            Fp2 {
+                c0: Fp::ZERO,
+                c1: Fp::ONE
+            }
+            .sgn0()
+        );
+        assert!(
+            !Fp2 {
+                c0: small(2),
+                c1: Fp::ONE
+            }
+            .sgn0()
+        );
+        assert!(
+            Fp2 {
+                c0: Fp::ONE,
+                c1: Fp::ZERO
+            }
+            .sgn0()
+        );
         assert!(!Fp2::ZERO.sgn0());
     }
 }

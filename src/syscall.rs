@@ -2,10 +2,15 @@
 //! signs: public key in G1, signature in G2, `H(m)` = RFC 9380
 //! hash_to_curve. `H(m)` is checked from client hints
 //! ([`crate::hash_to_g2_verify`]); everything else uses the BLS12-381
-//! syscalls (SIMD-0388). Off-chain builds compile but panic if called.
+//! syscalls (SIMD-0388).
+//!
+//! Off-chain, every syscall falls through to a reference implementation
+//! (`sha2`, [`crate::compute::AffineAdd`] and the `bls12_381` crate) with the
+//! same accept/reject behaviour, so the same calls work in host code and
+//! tests.
 
 use crate::xmd::Sha256;
-use crate::{hash_to_g2_verify, G2Add, Hints};
+use crate::{G2Add, Hints, hash_to_g2_verify};
 
 #[cfg(target_os = "solana")]
 use solana_define_syscall::definitions::{
@@ -19,6 +24,8 @@ pub const BLS12_381_G1_BE: u64 = 5 | 0x80;
 pub const BLS12_381_G2_BE: u64 = 6 | 0x80;
 /// `sol_curve_group_op` operation.
 pub const OP_ADD: u64 = 0;
+/// `sol_curve_group_op` subtraction.
+pub const OP_SUB: u64 = 1;
 
 /// The negated G1 generator, BE uncompressed (`x ‖ p - y`).
 pub const NEG_G1: [u8; 96] = [
@@ -55,8 +62,8 @@ pub fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     }
     #[cfg(not(target_os = "solana"))]
     {
-        let _ = parts;
-        unimplemented!("sol_sha256 is only available on-chain")
+        use crate::xmd::{Sha2, Sha256};
+        Sha2::hash(parts)
     }
 }
 
@@ -77,6 +84,27 @@ impl G2Add for SyscallG2Add {
         Self::add_into(a, b, &mut out).then_some(out)
     }
 
+    fn sub(a: &[u8; 192], b: &[u8; 192]) -> Option<[u8; 192]> {
+        #[cfg(target_os = "solana")]
+        {
+            let mut out = [0u8; 192];
+            let rc = unsafe {
+                sol_curve_group_op(
+                    BLS12_381_G2_BE,
+                    OP_SUB,
+                    a.as_ptr(),
+                    b.as_ptr(),
+                    out.as_mut_ptr(),
+                )
+            };
+            (rc == 0).then_some(out)
+        }
+        #[cfg(not(target_os = "solana"))]
+        {
+            crate::compute::AffineAdd::sub(a, b)
+        }
+    }
+
     fn add_into(a: &[u8; 192], b: &[u8; 192], out: &mut [u8; 192]) -> bool {
         #[cfg(target_os = "solana")]
         {
@@ -93,8 +121,7 @@ impl G2Add for SyscallG2Add {
         }
         #[cfg(not(target_os = "solana"))]
         {
-            let _ = (a, b, out);
-            unimplemented!("sol_curve_group_op is only available on-chain")
+            crate::compute::AffineAdd::add_into(a, b, out)
         }
     }
 }
@@ -111,8 +138,10 @@ fn decompress_g1(p: &[u8; 48]) -> Option<[u8; 96]> {
     }
     #[cfg(not(target_os = "solana"))]
     {
-        let _ = p;
-        unimplemented!("sol_curve_decompress is only available on-chain")
+        // `from_compressed` checks the field, curve and subgroup, as the
+        // syscall does.
+        Option::<bls12_381::G1Affine>::from(bls12_381::G1Affine::from_compressed(p))
+            .map(|q| q.to_uncompressed())
     }
 }
 
@@ -128,8 +157,8 @@ fn decompress_g2(p: &[u8; 96]) -> Option<[u8; 192]> {
     }
     #[cfg(not(target_os = "solana"))]
     {
-        let _ = p;
-        unimplemented!("sol_curve_decompress is only available on-chain")
+        Option::<bls12_381::G2Affine>::from(bls12_381::G2Affine::from_compressed(p))
+            .map(|q| q.to_uncompressed())
     }
 }
 
@@ -152,8 +181,17 @@ fn pairing_check(pk: &[u8; 96], sig: &[u8; 192], h: &[u8; 192]) -> bool {
     }
     #[cfg(not(target_os = "solana"))]
     {
-        let _ = (pk, sig, h);
-        unimplemented!("sol_curve_pairing_map is only available on-chain")
+        use bls12_381::{G1Affine, G2Affine, G2Prepared, Gt, multi_miller_loop};
+        // Like the syscall, every input is checked on the curve and in the
+        // subgroup.
+        let g1 = |b: &[u8; 96]| Option::<G1Affine>::from(G1Affine::from_uncompressed(b));
+        let g2 = |b: &[u8; 192]| Option::<G2Affine>::from(G2Affine::from_uncompressed(b));
+        let (Some(neg_g1), Some(pk), Some(sig), Some(h)) = (g1(&NEG_G1), g1(pk), g2(sig), g2(h))
+        else {
+            return false;
+        };
+        let (sig, h) = (G2Prepared::from(sig), G2Prepared::from(h));
+        multi_miller_loop(&[(&neg_g1, &sig), (&pk, &h)]).final_exponentiation() == Gt::identity()
     }
 }
 
@@ -163,14 +201,14 @@ fn is_infinity(first_byte: u8) -> bool {
 }
 
 /// `H(msg)` from `hints`. Kept out of line so the decoded [`Hints`] do not
-/// share [`verify`]'s stack frame (SBF frames are 4 KiB).
+/// share [`verify_with_hints`]'s stack frame (SBF frames are 4 KiB).
 #[inline(never)]
 fn hash_with_hints(msg: &[u8], dst: &[u8], hints: &[u8; Hints::LEN]) -> Option<[u8; 192]> {
     let hints = Hints::from_bytes(hints)?;
     hash_to_g2_verify::<SolSha256, SyscallG2Add>(msg, dst, &hints)
 }
 
-/// Why [`verify`] rejected a signature.
+/// Why a signature was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyError {
     /// The hints do not prove `H(msg)`.
@@ -180,12 +218,41 @@ pub enum VerifyError {
     BadSignature,
 }
 
+/// `H(msg)` with no hints: square roots and inversions on-chain with
+/// `sol_big_mod_exp` ([`crate::hash_to_g2_compute`]).
+#[cfg(feature = "big-mod-exp")]
+#[inline(never)]
+fn hash_without_hints(msg: &[u8], dst: &[u8]) -> Option<[u8; 192]> {
+    crate::hash_to_g2_compute::<SolSha256, SyscallG2Add>(msg, dst)
+}
+
+/// Decompression and the pairing check, given `h = H(msg)`.
+#[inline(never)]
+fn verify_hashed(
+    pk_compressed: &[u8; 48],
+    sig_compressed: &[u8; 96],
+    h: &[u8; 192],
+) -> Result<(), VerifyError> {
+    if is_infinity(pk_compressed[0]) || is_infinity(sig_compressed[0]) {
+        return Err(VerifyError::BadSignature);
+    }
+    let pk = decompress_g1(pk_compressed).ok_or(VerifyError::BadSignature)?;
+    let sig = decompress_g2(sig_compressed).ok_or(VerifyError::BadSignature)?;
+    if pairing_check(&pk, &sig, h) {
+        Ok(())
+    } else {
+        Err(VerifyError::BadSignature)
+    }
+}
+
 /// Verifies the BLS signature `sig_compressed` over `msg` by
 /// `pk_compressed` under domain separation tag `dst` (Alpenglow uses
 /// [`crate::DST_POP`]). `hints` are [`Hints`] bytes, from
-/// `compute::compute_hints(msg, dst)` off-chain.
+/// [`compute::compute_hints(msg, dst)`](crate::compute::compute_hints)
+/// off-chain. Needs only the BLS12-381 syscalls; see `verify` (feature
+/// `big-mod-exp`) for the hint-free version.
 #[inline(never)]
-pub fn verify(
+pub fn verify_with_hints(
     pk_compressed: &[u8; 48],
     msg: &[u8],
     sig_compressed: &[u8; 96],
@@ -193,16 +260,80 @@ pub fn verify(
     dst: &[u8],
 ) -> Result<(), VerifyError> {
     let h = hash_with_hints(msg, dst, hints).ok_or(VerifyError::BadHints)?;
-    if is_infinity(pk_compressed[0]) || is_infinity(sig_compressed[0]) {
+    verify_hashed(pk_compressed, sig_compressed, &h)
+}
+
+/// [`verify_with_hints`] with the key and signature uncompressed: `pk` as
+/// 96 bytes and `sig` as 192 (Zcash BE encodings, `x || y`).
+///
+/// The pairing syscall checks every input itself (field, curve and
+/// subgroup), so this skips the two decompressions, about 5,200 CU, for 144
+/// more bytes of input. The identity is still rejected explicitly: the
+/// pairing would accept an identity key with an identity signature.
+#[inline(never)]
+pub fn verify_uncompressed_with_hints(
+    pk: &[u8; 96],
+    msg: &[u8],
+    sig: &[u8; 192],
+    hints: &[u8; Hints::LEN],
+    dst: &[u8],
+) -> Result<(), VerifyError> {
+    let h = hash_with_hints(msg, dst, hints).ok_or(VerifyError::BadHints)?;
+    verify_hashed_uncompressed(pk, sig, &h)
+}
+
+/// The pairing check on uncompressed inputs, given `h = H(msg)`.
+#[inline(never)]
+fn verify_hashed_uncompressed(
+    pk: &[u8; 96],
+    sig: &[u8; 192],
+    h: &[u8; 192],
+) -> Result<(), VerifyError> {
+    if is_infinity(pk[0]) || is_infinity(sig[0]) {
         return Err(VerifyError::BadSignature);
     }
-    let pk = decompress_g1(pk_compressed).ok_or(VerifyError::BadSignature)?;
-    let sig = decompress_g2(sig_compressed).ok_or(VerifyError::BadSignature)?;
-    if pairing_check(&pk, &sig, &h) {
+    if pairing_check(pk, sig, h) {
         Ok(())
     } else {
         Err(VerifyError::BadSignature)
     }
+}
+
+/// Verifies the BLS signature `sig_compressed` over `msg` by
+/// `pk_compressed` under domain separation tag `dst` (Alpenglow uses
+/// [`crate::DST_POP`]), with no hints: the square roots and inversions of
+/// hash-to-curve are computed on-chain with the `sol_big_mod_exp` syscall
+/// (SIMD-0012), so the client sends only the key, signature and message.
+///
+/// **Not deployable yet:** `sol_big_mod_exp` is behind the
+/// `enable_big_mod_exp_syscall` feature gate, which is inactive on
+/// mainnet-beta, devnet and testnet; use [`verify_with_hints`] there.
+/// Errors are only ever [`VerifyError::BadSignature`].
+#[cfg(feature = "big-mod-exp")]
+#[inline(never)]
+pub fn verify(
+    pk_compressed: &[u8; 48],
+    msg: &[u8],
+    sig_compressed: &[u8; 96],
+    dst: &[u8],
+) -> Result<(), VerifyError> {
+    let h = hash_without_hints(msg, dst).ok_or(VerifyError::BadSignature)?;
+    verify_hashed(pk_compressed, sig_compressed, &h)
+}
+
+/// [`verify`] with the key and signature uncompressed (see
+/// [`verify_uncompressed_with_hints`]). Feature `big-mod-exp`; not
+/// deployable yet.
+#[cfg(feature = "big-mod-exp")]
+#[inline(never)]
+pub fn verify_uncompressed(
+    pk: &[u8; 96],
+    msg: &[u8],
+    sig: &[u8; 192],
+    dst: &[u8],
+) -> Result<(), VerifyError> {
+    let h = hash_without_hints(msg, dst).ok_or(VerifyError::BadSignature)?;
+    verify_hashed_uncompressed(pk, sig, &h)
 }
 
 #[cfg(test)]

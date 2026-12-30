@@ -1,0 +1,33 @@
+[package]
+name = "program"
+version = "0.1.0"
+edition = "2024"
+publish = false # demo and benchmark harness only; not a crates.io artifact
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# Adds `mode = 1`, hint-free verification through `sol_big_mod_exp`. Not
+# deployable to any public cluster until that syscall's feature gate is active.
+big-mod-exp = ["solana-bls/big-mod-exp"]
+
+[dependencies]
+solana-bls = { path = ".." }
+
+[dev-dependencies]
+mollusk-svm = "0.18.1"
+solana-account = "5"
+solana-address = "2"
+solana-bls-signatures = "4.1.0"
+bls12_381 = "0.8" # uncompressed test encodings
+solana-instruction = "4"
+solana-program-error = "3"
+# Agave 4.5 bumped solana-message to 6 in a minor release, which breaks
+# mollusk-svm 0.18 (built against solana-message 5). Hold the Agave runtime
+# crates at 4.4.x until mollusk catches up.
+solana-program-runtime = "~4.4"
+solana-svm = "~4.4"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

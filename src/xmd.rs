@@ -9,10 +9,10 @@ pub trait Sha256 {
 }
 
 /// `sha2`-crate backed implementation (host/testing).
-#[cfg(feature = "std")]
+#[cfg(not(target_os = "solana"))]
 pub struct Sha2;
 
-#[cfg(feature = "std")]
+#[cfg(not(target_os = "solana"))]
 impl Sha256 for Sha2 {
     fn hash(parts: &[&[u8]]) -> [u8; 32] {
         use sha2::Digest;
